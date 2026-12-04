@@ -9,7 +9,8 @@
 #   linuxqq-wayland-fix uninstall        取消覆盖，恢复原生 QQ 快捷方式
 #
 # 环境变量：
-#   QQ_WAYLAND_FIX_QQ         QQ 的启动命令（默认先找 PATH 里的 linuxqq，再找 /opt/QQ/qq）
+#   QQ_WAYLAND_FIX_QQ         QQ 的启动命令（默认先找 PATH 里的 linuxqq，再找 /opt/QQ/qq，最后找 Flatpak com.qq.QQ；
+#                             设为 flatpak 或 com.qq.QQ 可强制走 Flatpak 版）
 #   QQ_WAYLAND_FIX_LOG        日志文件（默认 $XDG_RUNTIME_DIR/linuxqq-wayland-fix.log）
 #   QQ_WAYLAND_FIX_ANGLE      ANGLE 后端：auto（默认，检测到 Vulkan 时用 vulkan）| vulkan | swiftshader | off
 #                             auto 下 vulkan 画不出窗口时会自动改用默认后端重开，并记住这块显卡（QQ 更新后重试）
@@ -34,12 +35,15 @@ SCREENSHARE_LIB="$LIBDIR/libqq-wl-portal.so"
 CLIPBOARD_LIB="$LIBDIR/libqq-clipbridge.so"
 SCREENSHOT_LIB="$LIBDIR/libqq-screenshot.so"
 BORDERFIX_LIB="$LIBDIR/libqq-borderfix.so"
+FLATPAK_QQ_ID=com.qq.QQ
+FLATPAK_LIBDIR="${XDG_CACHE_HOME:-$HOME/.cache}/linuxqq-wayland-fix/flatpak-lib"
 LOG="${QQ_WAYLAND_FIX_LOG:-${XDG_RUNTIME_DIR:-/tmp}/linuxqq-wayland-fix.log}"
 QQ_CRASH_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/QQ/crash_files"
+FLATPAK_QQ_CRASH_DIR="$HOME/.var/app/$FLATPAK_QQ_ID/config/QQ/crash_files"
 CRASH_KEEP="${XDG_CACHE_HOME:-$HOME/.cache}/linuxqq-wayland-fix/crash"
 ANGLE_FALLBACK="${XDG_CACHE_HOME:-$HOME/.cache}/linuxqq-wayland-fix/angle-vulkan-failed"
 USER_APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-QQ_DESKTOP_IDS=(qq.desktop linuxqq.desktop)
+QQ_DESKTOP_IDS=(qq.desktop linuxqq.desktop com.qq.QQ.desktop)
 FIX_DESKTOP_ID=linuxqq-wayland-fix.desktop
 DESKTOP_MARK=X-LinuxQQ-Wayland-Fix
 DESKTOP_BACKUP=.linuxqq-wayland-fix.bak
@@ -47,50 +51,85 @@ DESKTOP_BACKUP=.linuxqq-wayland-fix.bak
 # QQ 崩溃时 Bugly 把调用栈写进 crash_files/tomb_*.txt，但 linuxqq 启动脚本每次都会清空这个目录。
 # 启动前把它们复制到缓存目录保存，--doctor 会列出最近的几次。
 keep_crash_records() {
-    local f
-    compgen -G "$QQ_CRASH_DIR/tomb_*.txt" >/dev/null || return 0
-    mkdir -p "$CRASH_KEEP" || return 0
-    for f in "$QQ_CRASH_DIR"/tomb_*.txt; do
-        cp -p "$f" "$CRASH_KEEP/" 2>/dev/null
+    local d f
+    for d in "$QQ_CRASH_DIR" "$FLATPAK_QQ_CRASH_DIR"; do
+        compgen -G "$d/tomb_*.txt" >/dev/null || continue
+        mkdir -p "$CRASH_KEEP" || return 0
+        for f in "$d"/tomb_*.txt; do
+            cp -p "$f" "$CRASH_KEEP/" 2>/dev/null
+        done
     done
     ls -1t "$CRASH_KEEP"/tomb_*.txt 2>/dev/null | tail -n +21 | xargs -r rm -f
 }
 
-# 优先用 QQ 包自己的 linuxqq 命令（linuxqq 读 qq-flags.conf，linuxqq-appimage 启动 AppImage）。
+flatpak_qq_installed() {
+    command -v flatpak >/dev/null 2>&1 && flatpak info "$FLATPAK_QQ_ID" >/dev/null 2>&1
+}
+
+flatpak_qq_app_dir() {
+    local loc
+    loc=$(flatpak info --show-location "$FLATPAK_QQ_ID" 2>/dev/null) || return 1
+    [[ -d "$loc/files/extra/QQ" ]] && echo "$loc/files/extra/QQ"
+}
+
+is_flatpak_qq() {
+    case "${1:-${QQ:-}}" in
+        "flatpak:$FLATPAK_QQ_ID" | "$FLATPAK_QQ_ID" | flatpak | */exports/bin/"$FLATPAK_QQ_ID") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 优先用 QQ 包自己的 linuxqq 命令（linuxqq 读 qq-flags.conf，linuxqq-appimage 启动 AppImage），
+# 其次 /opt/QQ/qq，最后找 Flatpak 版 com.qq.QQ。
 find_qq() {
     if [[ -n "${QQ_WAYLAND_FIX_QQ:-}" ]]; then
-        echo "$QQ_WAYLAND_FIX_QQ"
+        if is_flatpak_qq "$QQ_WAYLAND_FIX_QQ"; then
+            echo "flatpak:$FLATPAK_QQ_ID"
+        else
+            echo "$QQ_WAYLAND_FIX_QQ"
+        fi
     elif command -v linuxqq >/dev/null 2>&1; then
         command -v linuxqq
+    elif [[ -x /opt/QQ/qq ]] && ! grep -q 'flatpak' /opt/QQ/qq 2>/dev/null; then
+        echo /opt/QQ/qq
+    elif flatpak_qq_installed; then
+        echo "flatpak:$FLATPAK_QQ_ID"
     elif [[ -x /opt/QQ/qq ]]; then
         echo /opt/QQ/qq
     fi
 }
 
-# 正在运行的 QQ 主进程（安装版在 /opt/QQ/qq，AppImage 版在挂载目录里，可执行文件都叫 qq）。
-# 只认本用户、同一 PID 命名空间里的：docker 等容器里的 QQ（如 napcat）在宿主上也能 pgrep 到，要排除。
+# 正在运行的 QQ 主进程（安装版在 /opt/QQ/qq，AppImage 版在挂载目录里，Flatpak 版在 /app/extra/QQ/qq）。
+# 只认本用户、同一 PID 命名空间里的，或 Flatpak 沙盒内的 /app/extra/QQ/qq：
+# docker 等容器里的 QQ（如 napcat）在宿主上也能 pgrep 到，要排除。
 qq_main_pid() {
     local p cmd self_ns
     self_ns=$(readlink /proc/self/ns/pid)
     for p in $(pgrep -u "$UID" -f '(^|/)qq( |$)'); do
-        [[ "$(readlink "/proc/$p/ns/pid" 2>/dev/null)" == "$self_ns" ]] || continue
         cmd=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null) || continue
         [[ "$cmd" == *--type=* ]] && continue
-        echo "$p"
-        return
+        if [[ "$(readlink "/proc/$p/ns/pid" 2>/dev/null)" == "$self_ns" || "$cmd" == /app/extra/QQ/qq* ]]; then
+            echo "$p"
+            return
+        fi
     done
 }
 
-# 运行中 QQ 主进程的可执行文件；QQ 没运行时退回 /opt/QQ/qq。
+# 运行中 QQ 主进程的可执行文件；QQ 没运行时退回 /opt/QQ/qq 或 Flatpak 版 qq。
 # AppImage 版的 exe 在挂载目录里（如 /tmp/.mount_XXXX/.../qq）。
 qq_runtime_exe() {
-    local p exe
+    local p exe appdir
     p=$(qq_main_pid)
     if [[ -n "$p" ]]; then
         exe=$(readlink -f "/proc/$p/exe" 2>/dev/null)
         [[ -n "$exe" && -f "$exe" ]] && { echo "$exe"; return 0; }
+        [[ -n "$exe" && -f "/proc/$p/root$exe" ]] && { echo "/proc/$p/root$exe"; return 0; }
     fi
-    [[ -x /opt/QQ/qq ]] && echo /opt/QQ/qq
+    if [[ -x /opt/QQ/qq ]]; then
+        echo /opt/QQ/qq
+    elif appdir=$(flatpak_qq_app_dir) && [[ -x "$appdir/qq" ]]; then
+        echo "$appdir/qq"
+    fi
 }
 
 # 合成器版本（best-effort，拿不到就空）。
@@ -139,10 +178,14 @@ pkg_own() {
     fi
 }
 
-# 已安装的 QQ：包管理器优先（pacman/dpkg/rpm），查不到再退回可执行文件/AppImage。
+# 已安装的 QQ：包管理器优先（pacman/dpkg/rpm），查不到再看 Flatpak / 可执行文件 / AppImage。
 qq_installed() {
-    local out exe
+    local out exe fp_ver
     out=$(pkg_installed linuxqq linuxqq-appimage linuxqq-nt-bwrap)
+    if [[ -z "$out" ]] && flatpak_qq_installed; then
+        fp_ver=$(LC_ALL=C flatpak info "$FLATPAK_QQ_ID" 2>/dev/null | awk -F: '/^[[:space:]]*Version:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')
+        out="flatpak $FLATPAK_QQ_ID${fp_ver:+ $fp_ver}"
+    fi
     if [[ -z "$out" ]]; then
         exe=$(qq_runtime_exe)
         if [[ -n "$exe" ]]; then
@@ -339,9 +382,12 @@ display_gpu_vendor() {
 # 登录窗口始终不出来）。auto 模式遇到时会记下「显示 GPU + QQ 安装版本」，之后在这台机器上不再用 vulkan。
 # QQ 自带的 Chromium/ANGLE 只随安装包更新（热更新不换），所以取安装目录的版本；AppImage 取文件名。
 angle_fallback_key() {
-    local d gpu=unknown ver f
+    local d gpu=unknown ver f appdir
     d=$(display_gpu_dev) && gpu="$(cat "$d/vendor"):$(cat "$d/device")"
     ver=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' /opt/QQ/resources/app/package.json 2>/dev/null | head -1)
+    if [[ -z "$ver" ]] && appdir=$(flatpak_qq_app_dir); then
+        ver=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$appdir/resources/app/package.json" 2>/dev/null | head -1)
+    fi
     if [[ -z "$ver" ]]; then
         for f in /opt/linuxqq-appimage/*.AppImage; do
             [[ -f "$f" ]] && { ver=${f##*/}; break; }
@@ -402,6 +448,7 @@ watch_angle_vulkan() {
     mkdir -p "${ANGLE_FALLBACK%/*}" && angle_fallback_key > "$ANGLE_FALLBACK"
     echo "=== linuxqq-wayland-fix: ANGLE Vulkan 画不出窗口（GPU 进程反复崩溃），改用默认后端重开 QQ；已记录到 $ANGLE_FALLBACK"
     kill -TERM "$qq_pid" 2>/dev/null
+    is_flatpak_qq && flatpak kill "$FLATPAK_QQ_ID" 2>/dev/null
     for ((i = 0; i < 50; i++)); do
         process_alive "$qq_pid" || break
         sleep 0.2
@@ -409,6 +456,9 @@ watch_angle_vulkan() {
     if process_alive "$qq_pid"; then
         kill -KILL "$qq_pid" 2>/dev/null
         sleep 1
+    fi
+    if is_flatpak_qq; then
+        exec "$0" "$@"
     fi
     export LD_PRELOAD="$preload"
     exec "$QQ" --ozone-platform=wayland "$@"
@@ -433,7 +483,10 @@ clipboard_state() {
 
 # 当前生效的 QQ 版本目录：热更新版本优先，否则用安装目录。
 qq_version_dir() {
-    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/QQ/versions" cur=""
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/QQ/versions" cur="" appdir
+    if [[ ! -f "$cfg/config.json" && -f "$HOME/.var/app/$FLATPAK_QQ_ID/config/QQ/versions/config.json" ]]; then
+        cfg="$HOME/.var/app/$FLATPAK_QQ_ID/config/QQ/versions"
+    fi
     if [[ -f "$cfg/config.json" ]]; then
         cur=$(sed -n 's/.*"curVersion"[^"]*"\([^"]*\)".*/\1/p' "$cfg/config.json" | head -1)
     fi
@@ -441,6 +494,8 @@ qq_version_dir() {
         echo "$cfg/$cur"
     elif [[ -d /opt/QQ/resources/app ]]; then
         echo /opt/QQ/resources/app
+    elif appdir=$(flatpak_qq_app_dir) && [[ -d "$appdir/resources/app" ]]; then
+        echo "$appdir/resources/app"
     fi
 }
 
@@ -454,7 +509,8 @@ screenshot_helper_desktop() {
 system_desktop() {
     local d dirs
     IFS=: read -ra dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-    for d in "${dirs[@]}" /usr/share "$(dirname "$(dirname "$LIBDIR")")/share"; do
+    for d in "${dirs[@]}" /usr/share "$(dirname "$(dirname "$LIBDIR")")/share" \
+             "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share" /var/lib/flatpak/exports/share; do
         d=${d%/}
         [[ -n "$d" && -r "$d/applications/$1" ]] || continue
         [[ "$d/applications" -ef "$USER_APPS" ]] && continue
@@ -522,7 +578,7 @@ install_desktop() {
         src=$(system_desktop "$id") && targets+=("$id=$src")
     done
     if [[ ${#targets[@]} -eq 0 ]]; then
-        echo "linuxqq-wayland-fix: 找不到 QQ 的快捷方式（${QQ_DESKTOP_IDS[*]}），确认已安装 linuxqq 或 linuxqq-appimage" >&2
+        echo "linuxqq-wayland-fix: 找不到 QQ 的快捷方式（${QQ_DESKTOP_IDS[*]}），确认已安装 linuxqq、linuxqq-appimage 或 Flatpak $FLATPAK_QQ_ID" >&2
         return 1
     fi
     mkdir -p "$USER_APPS" || return 1
@@ -575,7 +631,13 @@ doctor() {
     echo
     echo "[基础]"
     local qq; qq=$(find_qq)
-    [[ -n "$qq" ]] && pass "QQ 启动方式: $qq" || bad "找不到 QQ（linuxqq 或 /opt/QQ/qq），可用 QQ_WAYLAND_FIX_QQ 指定"
+    if is_flatpak_qq "$qq"; then
+        pass "QQ 启动方式: flatpak run $FLATPAK_QQ_ID"
+    elif [[ -n "$qq" ]]; then
+        pass "QQ 启动方式: $qq"
+    else
+        bad "找不到 QQ（linuxqq、/opt/QQ/qq 或 Flatpak $FLATPAK_QQ_ID），可用 QQ_WAYLAND_FIX_QQ 指定"
+    fi
     local qqinst; qqinst=$(qq_installed)
     if [[ -n "$qqinst" ]]; then
         pass "QQ 安装: $qqinst"
@@ -872,10 +934,72 @@ case "${1:-}" in
     --help|-h) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 
+stage_flatpak_libs() {
+    local f name dst
+    mkdir -p "$FLATPAK_LIBDIR" || return 1
+    for f in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$LIBDIR/qq-screenshot-helper"; do
+        [[ -r "$f" ]] || continue
+        name=${f##*/}
+        dst="$FLATPAK_LIBDIR/$name"
+        if ! cmp -s "$f" "$dst" 2>/dev/null; then
+            install -m755 "$f" "$dst" || return 1
+        fi
+    done
+}
+
 QQ=$(find_qq)
 if [[ -z "$QQ" ]]; then
-    echo "linuxqq-wayland-fix: 找不到 QQ（linuxqq 或 /opt/QQ/qq），可用 QQ_WAYLAND_FIX_QQ 指定" >&2
+    echo "linuxqq-wayland-fix: 找不到 QQ（linuxqq、/opt/QQ/qq 或 Flatpak $FLATPAK_QQ_ID），可用 QQ_WAYLAND_FIX_QQ 指定" >&2
     exit 1
+fi
+
+angle_arg=()
+case "$(angle_mode)" in
+    vulkan) angle_arg=(--use-angle=vulkan) ;;
+    swiftshader) angle_arg=(--use-angle=swiftshader) ;;
+esac
+
+keep_crash_records
+
+if is_flatpak_qq "$QQ"; then
+    stage_flatpak_libs || {
+        echo "linuxqq-wayland-fix: 无法准备 Flatpak 注入库目录 $FLATPAK_LIBDIR" >&2
+        exit 1
+    }
+    preload=""
+    for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB"; do
+        [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue
+        [[ -r "$FLATPAK_LIBDIR/${lib##*/}" ]] && preload="${preload:+$preload:}$FLATPAK_LIBDIR/${lib##*/}"
+    done
+
+    flatpak_args=(
+        --socket=x11
+        --filesystem="$FLATPAK_LIBDIR:ro"
+        --env=ZYPAK_LD_PRELOAD="$preload${LD_PRELOAD:+:$LD_PRELOAD}"
+        --env=XDG_SESSION_TYPE=x11
+        --env=MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-true}"
+    )
+    [[ -x "$FLATPAK_LIBDIR/qq-screenshot-helper" ]] && \
+        flatpak_args+=(--env=QQ_SCREENSHOT_HELPER="$FLATPAK_LIBDIR/qq-screenshot-helper")
+    [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && \
+        flatpak_args+=(--talk-name=org.kde.KWin.ScreenShot2)
+
+    icd_note="默认"
+    if [[ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}" && "$(angle_mode)" == "vulkan" ]]; then
+        vendor=$(display_gpu_vendor 2>/dev/null) || vendor=""
+        if [[ -n "$vendor" && "$vendor" != "0x10de" ]] && \
+           grep -qli nvidia /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null; then
+            flatpak_args+=(--env=VK_LOADER_DRIVERS_DISABLE="*nvidia*")
+            icd_note="非 NVIDIA"
+        fi
+    fi
+
+    { echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') flatpak:$FLATPAK_QQ_ID $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
+
+    if [[ "${angle_arg[*]}" == --use-angle=vulkan && "${QQ_WAYLAND_FIX_ANGLE:-auto}" == auto && "$LOG" != /dev/null ]]; then
+        ( watch_angle_vulkan "$$" "$@" </dev/null >>"$LOG" 2>&1 & )
+    fi
+    exec flatpak run "${flatpak_args[@]}" "$FLATPAK_QQ_ID" --ozone-platform=wayland "${angle_arg[@]}" "$@" >>"$LOG" 2>&1
 fi
 
 preload=""
@@ -892,12 +1016,6 @@ export LD_PRELOAD="$preload${LD_PRELOAD:+:$LD_PRELOAD}"
 export XDG_SESSION_TYPE=x11
 export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-true}"
 
-angle_arg=()
-case "$(angle_mode)" in
-    vulkan) angle_arg=(--use-angle=vulkan) ;;
-    swiftshader) angle_arg=(--use-angle=swiftshader) ;;
-esac
-
 # 混合显卡：把 QQ 能看到的 Vulkan 设备限定到显示 GPU（见 restrict_vulkan_icds）。
 icd_note="默认"
 if restrict_vulkan_icds; then
@@ -905,7 +1023,6 @@ if restrict_vulkan_icds; then
     icd_note="${icd_note%_icd.json}"
 fi
 
-keep_crash_records
 { echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
 
 # auto 选了 vulkan 时盯住启动阶段（见 angle_fallback_key）。用双重 fork 脱离 QQ：

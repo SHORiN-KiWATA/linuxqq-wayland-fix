@@ -143,6 +143,35 @@ char *getenv(const char *name)
     return lookup_env(name);
 }
 
+/*
+ * Flatpak 下 zypak 的宿主进程在启动后会 unsetenv("LD_PRELOAD")，避免非 zygote 子进程
+ * （gpu-process / utility / --no-zygote-sandbox / ppapi）继承 libzypak-preload-host*.so；
+ * 但这也会把我们的注入库一起清掉，导致 broadcast-core.so 所在的子进程没有注入。
+ * 若 ZYPAK_LD_PRELOAD 存在，把清理改成只保留 ZYPAK_LD_PRELOAD，让子进程继续带上修复库。
+ */
+int unsetenv(const char *name)
+{
+    static int (*real_unsetenv)(const char *);
+    static int (*real_setenv)(const char *, const char *, int);
+
+    if (!real_unsetenv) {
+        void *(*real_dlsym)(void *, const char *) =
+            (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+        if (!real_dlsym)
+            real_dlsym = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+        if (real_dlsym) {
+            real_unsetenv = (int (*)(const char *))real_dlsym(RTLD_NEXT, "unsetenv");
+            real_setenv = (int (*)(const char *, const char *, int))real_dlsym(RTLD_NEXT, "setenv");
+        }
+    }
+    if (name && !strcmp(name, "LD_PRELOAD") && enabled()) {
+        const char *zypak_preload = lookup_env("ZYPAK_LD_PRELOAD");
+        if (zypak_preload && *zypak_preload && real_setenv)
+            return real_setenv("LD_PRELOAD", zypak_preload, 1);
+    }
+    return real_unsetenv && name ? real_unsetenv(name) : -1;
+}
+
 /* ---------- 3. portal 流程 ---------- */
 
 struct pw_core;
