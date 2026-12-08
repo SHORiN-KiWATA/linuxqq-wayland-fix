@@ -19,6 +19,8 @@ BuildRequires:  wayland-devel
 Requires:       glib2
 Recommends:     linuxqq
 Recommends:     xdg-desktop-portal
+Recommends:     bubblewrap
+Recommends:     jq
 
 %description
 Fixes Linux QQ on Wayland: screen sharing does not work, shared device
