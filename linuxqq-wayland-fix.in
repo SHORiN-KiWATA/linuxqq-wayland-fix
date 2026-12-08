@@ -62,6 +62,20 @@ keep_crash_records() {
     ls -1t "$CRASH_KEEP"/tomb_*.txt 2>/dev/null | tail -n +21 | xargs -r rm -f
 }
 
+flatpak_min_fs() {
+    if [[ -n "${XDG_CACHE_HOME:-}" && "${XDG_CACHE_HOME}" != "$HOME/.cache" ]]; then
+        echo "$FLATPAK_LIBDIR:ro"
+    else
+        echo "xdg-cache/linuxqq-wayland-fix/flatpak-lib:ro"
+    fi
+}
+
+flatpak_min_override_cmd() {
+    local cmd="flatpak override --user --socket=x11 --filesystem=$(flatpak_min_fs)"
+    [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && cmd+=" --talk-name=org.kde.KWin.ScreenShot2"
+    echo "$cmd $FLATPAK_QQ_ID"
+}
+
 flatpak_qq_installed() {
     command -v flatpak >/dev/null 2>&1 && flatpak info "$FLATPAK_QQ_ID" >/dev/null 2>&1
 }
@@ -582,7 +596,9 @@ install_desktop() {
         return 1
     fi
     mkdir -p "$USER_APPS" || return 1
+    local has_flatpak=0
     for t in "${targets[@]}"; do
+        [[ "${t%%=*}" == "$FLATPAK_QQ_ID.desktop" ]] && has_flatpak=1
         b=$(write_desktop "${t%%=*}" "${t#*=}" override) || return 1
         [[ -n "$b" ]] && backed+=("$b")
     done
@@ -595,6 +611,13 @@ install_desktop() {
     tick "菜单里的「QQ」改为启动修复版"
     [[ $hidden -eq 1 ]] && tick "隐藏「QQ（Wayland修复版）」"
     for b in "${backed[@]}"; do tick "备份原有的 $b"; done
+    if [[ $has_flatpak -eq 1 ]]; then
+        local fp_fs fp_kde=""
+        fp_fs=$(flatpak_min_fs)
+        [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && fp_kde="、--talk-name=org.kde.KWin.ScreenShot2"
+        echo "提示：Flatpak 版 QQ 启动时会自动附带最小权限（--socket=x11、--filesystem=$fp_fs$fp_kde）；如需持久化或排查权限，可运行 linuxqq-wayland-fix --doctor，或手动执行："
+        echo "  $(flatpak_min_override_cmd)"
+    fi
     echo "恢复原样：linuxqq-wayland-fix uninstall"
 }
 
@@ -633,6 +656,75 @@ doctor() {
     local qq; qq=$(find_qq)
     if is_flatpak_qq "$qq"; then
         pass "QQ 启动方式: flatpak run $FLATPAK_QQ_ID"
+        local fp_perm_out fp_missing_base fp_missing_extra fp_cmd
+        fp_perm_out=$(
+            {
+                LC_ALL=C flatpak info --show-permissions "$FLATPAK_QQ_ID" 2>/dev/null
+                LC_ALL=C flatpak override --show "$FLATPAK_QQ_ID" 2>/dev/null
+                LC_ALL=C flatpak override --user --show "$FLATPAK_QQ_ID" 2>/dev/null
+            } | awk -v libdir="$FLATPAK_LIBDIR" -v is_kde="$([[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && echo 1 || echo 0)" '
+                /^\[/ { sec = $0; next }
+                /^[[:space:]]*$/ || /^#/ { next }
+                {
+                    idx = index($0, "=")
+                    if (!idx) next
+                    k = substr($0, 1, idx - 1)
+                    v = substr($0, idx + 1)
+                    if (sec == "[Context]") {
+                        n = split(v, arr, ";")
+                        for (i = 1; i <= n; i++) {
+                            item = arr[i]
+                            if (item == "") continue
+                            if (substr(item, 1, 1) == "!") {
+                                delete ctx[k, substr(item, 2)]
+                            } else {
+                                ctx[k, item] = 1
+                            }
+                        }
+                    } else if (sec == "[Session Bus Policy]") {
+                        if (v == "none") delete dbus[k]
+                        else dbus[k] = v
+                    }
+                }
+                END {
+                    mb = ""
+                    if (!ctx["sockets", "wayland"]) mb = mb " wayland(socket)"
+                    if (!ctx["sockets", "pulseaudio"]) mb = mb " pulseaudio(socket)"
+                    if (!ctx["shared", "ipc"]) mb = mb " ipc(shared)"
+                    if (!ctx["shared", "network"]) mb = mb " network(shared)"
+                    if (!ctx["devices", "all"] && !ctx["devices", "dri"]) mb = mb " dri/all(device)"
+
+                    me = ""
+                    if (!ctx["sockets", "x11"]) me = me " --socket=x11"
+                    has_fs = (ctx["filesystems", libdir ":ro"] || ctx["filesystems", libdir] || \
+                              ctx["filesystems", "xdg-cache/linuxqq-wayland-fix/flatpak-lib:ro"] || \
+                              ctx["filesystems", "xdg-cache/linuxqq-wayland-fix/flatpak-lib"] || \
+                              ctx["filesystems", "xdg-cache:ro"] || ctx["filesystems", "xdg-cache"] || \
+                              ctx["filesystems", "home:ro"] || ctx["filesystems", "home"] || \
+                              ctx["filesystems", "host:ro"] || ctx["filesystems", "host"])
+                    if (!has_fs) me = me " --filesystem=" libdir ":ro"
+                    if (is_kde && dbus["org.kde.KWin.ScreenShot2"] != "talk" && dbus["org.kde.KWin.ScreenShot2"] != "own")
+                        me = me " --talk-name=org.kde.KWin.ScreenShot2"
+
+                    sub(/^ /, "", mb)
+                    sub(/^ /, "", me)
+                    print mb "|" me
+                }
+            '
+        )
+        fp_missing_base=${fp_perm_out%%|*}
+        fp_missing_extra=${fp_perm_out#*|}
+        if [[ -n "$fp_missing_base" ]]; then
+            bad "Flatpak 基础权限被禁用: $fp_missing_base（请检查 Flatseal 或 flatpak override，恢复默认权限）"
+        else
+            pass "Flatpak 基础权限正常（wayland、pulseaudio、ipc、network、dri/all）"
+        fi
+        fp_cmd=$(flatpak_min_override_cmd)
+        if [[ -z "$fp_missing_extra" ]]; then
+            pass "Flatpak 最小扩展权限已永久授权"
+        else
+            note "Flatpak 所需最小扩展权限: $fp_missing_extra（启动时会自动附带；如需永久授权可运行: $fp_cmd）"
+        fi
     elif [[ -n "$qq" ]]; then
         pass "QQ 启动方式: $qq"
     else

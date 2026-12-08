@@ -104,6 +104,17 @@ install: all
 	install -Dm644 $(SHOT_HELPER_DESKTOP) $(DESTDIR)$(DATADIR)/applications/$(SHOT_HELPER_DESKTOP)
 	install -Dm755 $(CMD)            $(DESTDIR)$(BINDIR)/$(CMD)
 	install -Dm644 $(CMD).desktop    $(DESTDIR)$(DATADIR)/applications/$(CMD).desktop
+	@if [ -z "$(DESTDIR)" ] && ! command -v linuxqq >/dev/null 2>&1 && [ ! -x /opt/QQ/qq ] && \
+	    [ ! -r /usr/share/applications/qq.desktop ] && [ ! -r /usr/share/applications/linuxqq.desktop ]; then \
+		sudo_home=""; \
+		[ -n "$${SUDO_USER:-}" ] && sudo_home=$$(getent passwd "$$SUDO_USER" 2>/dev/null | cut -d: -f6); \
+		if [ -r /var/lib/flatpak/exports/share/applications/com.qq.QQ.desktop ] || \
+		   [ -r "$${HOME}/.local/share/flatpak/exports/share/applications/com.qq.QQ.desktop" ] || \
+		   { [ -n "$$sudo_home" ] && [ -r "$$sudo_home/.local/share/flatpak/exports/share/applications/com.qq.QQ.desktop" ]; } || \
+		   (command -v flatpak >/dev/null 2>&1 && flatpak info com.qq.QQ >/dev/null 2>&1); then \
+			sed -i 's/^Icon=.*/Icon=com.qq.QQ/' "$(DESTDIR)$(DATADIR)/applications/$(CMD).desktop"; \
+		fi; \
+	fi
 	install -Dm644 README.md         $(DESTDIR)$(DOCDIR)/README.md
 	for f in docs/*.md; do install -Dm644 "$$f" "$(DESTDIR)$(DOCDIR)/$$f"; done
 	install -Dm644 LICENSE           $(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE
