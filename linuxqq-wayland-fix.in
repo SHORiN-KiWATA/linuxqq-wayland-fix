@@ -878,6 +878,16 @@ if [[ -z "$QQ" ]]; then
     exit 1
 fi
 
+# QQ 截图时在子 shell 里读 XDG_SESSION_TYPE，共享也需要下方的 x11。
+# 保存桌面环境，让私有 xdg-open 在打开外部应用前恢复它。
+if [[ ! -v QQ_WL_OPEN_PATH ]]; then
+    export QQ_WL_OPEN_PATH="$PATH"
+    unset QQ_WL_OPEN_SESSION_TYPE QQ_WL_OPEN_LD_PRELOAD
+    [[ ! -v XDG_SESSION_TYPE ]] || export QQ_WL_OPEN_SESSION_TYPE="$XDG_SESSION_TYPE"
+    [[ ! -v LD_PRELOAD ]] || export QQ_WL_OPEN_LD_PRELOAD="$LD_PRELOAD"
+    export PATH="$LIBDIR/openers:$PATH"
+fi
+
 preload=""
 for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB"; do
     [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue

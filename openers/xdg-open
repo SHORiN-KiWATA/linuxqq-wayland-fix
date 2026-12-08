@@ -1,0 +1,12 @@
+#!/bin/sh
+# Restore the caller's environment before handing off to the desktop opener.
+export PATH="${QQ_WL_OPEN_PATH:?missing launcher PATH}"
+unset XDG_SESSION_TYPE LD_PRELOAD
+if [ "${QQ_WL_OPEN_SESSION_TYPE+x}" ]; then
+    export XDG_SESSION_TYPE="$QQ_WL_OPEN_SESSION_TYPE"
+fi
+if [ "${QQ_WL_OPEN_LD_PRELOAD+x}" ]; then
+    export LD_PRELOAD="$QQ_WL_OPEN_LD_PRELOAD"
+fi
+unset QQ_WL_OPEN_PATH QQ_WL_OPEN_SESSION_TYPE QQ_WL_OPEN_LD_PRELOAD
+exec xdg-open "$@"
