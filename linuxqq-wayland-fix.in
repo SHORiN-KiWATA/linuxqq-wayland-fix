@@ -4,6 +4,7 @@
 #
 #   linuxqq-wayland-fix [QQ 的参数...]   启动 QQ（应用菜单里的「QQ（Wayland修复版）」就是它）
 #   linuxqq-wayland-fix --doctor         检查环境与当前 QQ 版本是否兼容
+#   linuxqq-wayland-fix --ptt          启用聊天气泡中的本地语音播放（需完全退出旧 QQ）
 #   linuxqq-wayland-fix --version
 #   linuxqq-wayland-fix install          覆盖原生 QQ 快捷方式（原来的「QQ」改为启动修复版，隐藏「QQ（Wayland修复版）」）
 #   linuxqq-wayland-fix uninstall        取消覆盖，恢复原生 QQ 快捷方式
@@ -411,7 +412,7 @@ watch_angle_vulkan() {
         sleep 1
     fi
     export LD_PRELOAD="$preload"
-    exec "$QQ" --ozone-platform=wayland "$@"
+    exec "${ptt_prefix[@]}" "$QQ" --ozone-platform=wayland "$@"
 }
 
 # KDE Plasma 自带 XWayland↔Wayland 剪贴板同步（KWin/Klipper），与我们的桥冲突会让 QQ 崩溃，
@@ -864,7 +865,9 @@ doctor() {
     [[ $fail -eq 0 ]]
 }
 
+ptt_prefix=()
 case "${1:-}" in
+    --ptt) ptt_prefix=("$LIBDIR/ptt/launch"); shift ;;
     --doctor) doctor; exit $? ;;
     --version) echo "linuxqq-wayland-fix $VERSION"; exit 0 ;;
     install) install_desktop; exit $? ;;
@@ -913,4 +916,4 @@ keep_crash_records
 if [[ "${angle_arg[*]}" == --use-angle=vulkan && "${QQ_WAYLAND_FIX_ANGLE:-auto}" == auto && "$LOG" != /dev/null ]]; then
     ( watch_angle_vulkan "$$" "$@" </dev/null >>"$LOG" 2>&1 & )
 fi
-exec "$QQ" --ozone-platform=wayland "${angle_arg[@]}" "$@" >>"$LOG" 2>&1
+exec "${ptt_prefix[@]}" "$QQ" --ozone-platform=wayland "${angle_arg[@]}" "$@" >>"$LOG" 2>&1
