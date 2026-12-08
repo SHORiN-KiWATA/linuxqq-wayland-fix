@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Start the installed QQ package with a per-process application entry point.
+set -eu
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+qq_root=${QQ_WAYLAND_FIX_QQ_ROOT:-/opt/QQ}
+if [[ ! -d $qq_root && -z ${QQ_WAYLAND_FIX_QQ_ROOT:-} ]]; then
+    # The Nix QQ wrapper lives in <package>/bin/qq.
+    executable=$(readlink -f -- "$1")
+    qq_root=$(dirname "$(dirname "$executable")")/opt/QQ
+fi
+root=$qq_root/resources/app
+if [[ ! -r "$root/package.json" || ! -f "$root/app_launcher/index.js" ]]; then
+    echo "语音修复找不到 QQ 安装目录，可用 QQ_WAYLAND_FIX_QQ_ROOT 指定。" >&2
+    exit 1
+fi
+for tool in bwrap jq; do
+    command -v "$tool" >/dev/null || { echo "语音修复缺少 $tool。" >&2; exit 1; }
+done
+manifest=$(jq -ce 'select(.main == "./application.asar/app_launcher/index.js") |
+    .main = "./app_launcher/index.js"' "$root/package.json") || {
+    echo "QQ 已使用其它启动入口，无法启用语音修复。" >&2
+    exit 1
+}
+export QQ_WL_PTT_DIR="$dir"
+exec bwrap --dev-bind / / --ro-bind-data 3 "$root/package.json" \
+    --ro-bind "$dir/main.cjs" "$root/app_launcher/index.js" -- "$@" 3<<<"$manifest"

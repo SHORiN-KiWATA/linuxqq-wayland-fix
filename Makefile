@@ -97,6 +97,10 @@ $(CMD): $(CMD).in
 
 install: all
 	install -Dm755 openers/xdg-open $(DESTDIR)$(LIBEXECDIR)/openers/xdg-open
+	install -d $(DESTDIR)$(LIBEXECDIR)/ptt/vendor
+	install -m755 src/ptt/launch $(DESTDIR)$(LIBEXECDIR)/ptt/
+	install -m644 src/ptt/*.cjs src/ptt/renderer.js $(DESTDIR)$(LIBEXECDIR)/ptt/
+	install -m644 src/ptt/vendor/* $(DESTDIR)$(LIBEXECDIR)/ptt/vendor/
 	install -Dm755 $(SS_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SS_LIB)
 	install -Dm755 $(CB_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(CB_LIB)
 	install -Dm755 $(SH_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SH_LIB)

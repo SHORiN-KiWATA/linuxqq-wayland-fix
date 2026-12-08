@@ -12,7 +12,8 @@ depends=('glibc' 'glib2' 'libx11' 'wayland' 'linuxqq')
 makedepends=('libpulse' 'libpipewire' 'pkgconf')
 conflicts=('linuxqq-clipsync' 'linuxqq-wayland-fix-git')
 options=('!debug')
-optdepends=('xdg-desktop-portal: 屏幕录制（需要合成器对应的后端）')
+optdepends=('xdg-desktop-portal: 屏幕录制（需要合成器对应的后端）'
+            'bubblewrap: 聊天语音播放' 'jq: 聊天语音播放')
 
 _root="$startdir/../.."
 
