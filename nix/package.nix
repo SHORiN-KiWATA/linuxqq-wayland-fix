@@ -20,6 +20,8 @@
   procps,
   systemd,
   wayland-utils,
+  bubblewrap,
+  jq,
   # 名字刻意不叫 src：callPackage 会把 pkgs 里的同名属性自动填进来
   # （pkgs.src 是 simple-revision-control），默认值就永远用不上。
   source ? ../.,
@@ -35,6 +37,8 @@
 
 let
   runtimeTools = [
+    bubblewrap
+    jq
     coreutils
     findutils
     gawk

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Start the installed QQ package with a per-process application entry point.
+set -eu
+auto=0
+if [[ $1 == --auto ]]; then auto=1; shift; fi
+unavailable() {
+    echo "[qq-ptt] $1" >&2
+    shift
+    if (( auto )); then exec "$@"; fi
+    exit 1
+}
+
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+qq_root=${QQ_WAYLAND_FIX_QQ_ROOT:-/opt/QQ}
+if [[ ! -d $qq_root && -z ${QQ_WAYLAND_FIX_QQ_ROOT:-} ]]; then
+    # The Nix QQ wrapper lives in <package>/bin/qq.
+    executable=$(readlink -f -- "$1")
+    qq_root=$(dirname "$(dirname "$executable")")/opt/QQ
+fi
+root=$qq_root/resources/app
+if [[ ! -r "$root/package.json" || ! -f "$root/app_launcher/index.js" ]]; then
+    unavailable "语音修复找不到 QQ 安装目录，可用 QQ_WAYLAND_FIX_QQ_ROOT 指定。" "$@"
+fi
+for tool in bwrap jq; do
+    command -v "$tool" >/dev/null || unavailable "语音修复缺少 $tool。" "$@"
+done
+manifest=$(jq -ce 'select(.main == "./application.asar/app_launcher/index.js") |
+    .main = "./app_launcher/index.js"' "$root/package.json") ||
+    unavailable "无法为当前 QQ 启动入口启用语音修复。" "$@"
+mounts=(--dev-bind / / --ro-bind-data 3 "$root/package.json"
+        --ro-bind "$dir/main.cjs" "$root/app_launcher/index.js")
+# 在启动 QQ 前检测挂载权限，以免把 QQ 自己的退出状态误判成 bwrap 失败并再次启动。
+if (( auto )) && ! bwrap "${mounts[@]}" -- true 3<<<"$manifest"; then
+    unavailable "无法挂载语音模块，继续启动 QQ。" "$@"
+fi
+export QQ_WL_PTT_DIR="$dir"
+exec bwrap "${mounts[@]}" -- "$@" 3<<<"$manifest"
