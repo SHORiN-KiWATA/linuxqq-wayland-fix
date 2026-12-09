@@ -24,7 +24,9 @@
 #   QQ_CLIPBOARD_FIX_FORCE=1   强制启用剪贴板修复（KDE 上默认禁用，仅供测试）
 #   QQ_SCREENSHOT_FIX_DISABLE=1 关闭截图防闪退（排查问题用）
 #   QQ_SCREENSHOT_KDE=0       关闭 KDE 的 KWin ScreenShot2 截图路径（排查问题用）
-#   QQ_BORDER_FIX_DISABLE=1   关闭窗口修补（共享边框隐藏、截图覆盖层标题与全屏；排查问题用）
+#   QQ_BORDER_FIX_DISABLE=1   关闭窗口修补（共享边框隐藏、截图覆盖层标题与全屏、视频转系统播放器；排查问题用）
+#   QQ_WAYLAND_FIX_VIDEO_PLAYER  QQ 播不了的视频（HEVC/H.265、10bit H.264、mkv 等，原本黑屏）交给谁：
+#                             auto（默认，有默认视频播放器就交给它）| system | qq（不转，保持黑屏）
 
 set -u
 
@@ -421,6 +423,28 @@ clipboard_auto_disabled() {
     [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* || -n "${KDE_FULL_SESSION:-}" ]]
 }
 
+# QQ 播不了的视频交给系统播放器（libqq-borderfix 按编码判断，拦下 QQ 的「视频播放器」窗口，改用 xdg-open）。
+# auto：有 xdg-open、且 video/mp4 有默认应用时才转，否则保留 QQ 自己的播放器，
+# 免得点视频没反应。QQ 自带的 Chromium 没有 VA-API、libffmpeg 也没有 HEVC 解码器，HEVC 视频只会黑屏。
+video_player_mode() {
+    case "${QQ_WAYLAND_FIX_VIDEO_PLAYER:-auto}" in
+        qq | system) echo "$QQ_WAYLAND_FIX_VIDEO_PLAYER" ;;
+        *)
+            if command -v xdg-open >/dev/null 2>&1 && [[ -n "$(default_video_app)" ]]; then
+                echo system
+            else
+                echo qq
+            fi
+            ;;
+    esac
+}
+
+# video/mp4 的默认应用（.desktop 名），没有就输出空。
+default_video_app() {
+    command -v xdg-mime >/dev/null 2>&1 || return 0
+    LD_PRELOAD= xdg-mime query default video/mp4 2>/dev/null | head -1
+}
+
 clipboard_state() {
     if clipboard_auto_disabled; then
         echo "off(kde)"
@@ -636,6 +660,19 @@ doctor() {
         fi
     fi
     [[ -r "$BORDERFIX_LIB" ]] && pass "窗口修补（共享边框/截图覆盖层）: $BORDERFIX_LIB" || note "找不到 $BORDERFIX_LIB（共享边框会变成窗口、截图覆盖层不平铺）"
+    case "$(video_player_mode)" in
+        system)
+            local va; va=$(default_video_app)
+            pass "视频播放: QQ 无法解码的视频（HEVC 等）由系统默认播放器打开（${va:-xdg-open}）"
+            ;;
+        *)
+            if [[ "${QQ_WAYLAND_FIX_VIDEO_PLAYER:-auto}" == qq ]]; then
+                note "视频播放: 已由 QQ_WAYLAND_FIX_VIDEO_PLAYER=qq 关闭转交，HEVC 等视频在 QQ 中显示为黑屏"
+            else
+                note "视频播放: 未找到 video/mp4 的默认应用，不转交，HEVC 等视频在 QQ 中显示为黑屏"
+            fi
+            ;;
+    esac
     [[ -n "${WAYLAND_DISPLAY:-}" ]] && pass "Wayland 会话: $WAYLAND_DISPLAY" || note "WAYLAND_DISPLAY 为空，不在 Wayland 会话里？"
     [[ -n "${DISPLAY:-}" ]] && pass "XWayland: $DISPLAY" || bad "DISPLAY 为空：QQ 的界面与剪贴板仍需要 XWayland"
     case "$(angle_mode)" in
@@ -878,6 +915,9 @@ if [[ -z "$QQ" ]]; then
     exit 1
 fi
 
+# 在设 LD_PRELOAD 之前查（会跑 xdg-mime），结果交给 libqq-borderfix。
+export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
+
 preload=""
 for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB"; do
     [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue
@@ -906,7 +946,7 @@ if restrict_vulkan_icds; then
 fi
 
 keep_crash_records
-{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
+{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state) video=$QQ_WAYLAND_FIX_VIDEO_PLAYER"; } >"$LOG" 2>/dev/null || LOG=/dev/null
 
 # auto 选了 vulkan 时盯住启动阶段（见 angle_fallback_key）。用双重 fork 脱离 QQ：
 # 监视进程不做 QQ 的子进程，退出时不会在 QQ 下面留僵尸。
