@@ -176,6 +176,7 @@ linuxqq-wayland-fix uninstall   # 恢复原样
 - 使用 Easy Effects 时，需在它的输入和输入排除名单里都加上 `TRAE`，否则 QQ 一开共享就会崩；
 - 流畅度取决于 QQ 自己的编码，大概只有 20 帧左右；
 - 观看别人共享时出现花屏或者显示不全的情况可以尝试调整`QQ_WAYLAND_FIX_ANGLE`环境变量的值，具体可用的值通过`linuxqq-wayland-fix -h`命令查看。详见 [原理详解](docs/原理详解.md#附观看共享花屏)。
+- QQ 自带的视频播放器解不了 HEVC（H.265）视频，只有黑屏（X11 下也一样）。修复版会按编码判断：QQ 能播的（H.264、VP9、AV1）照常用 QQ 播，播不了的（HEVC、10bit H.264、mkv 等）直接交给系统默认的视频播放器；系统没有默认视频播放器时不转。不想转可设 `QQ_WAYLAND_FIX_VIDEO_PLAYER=qq`。
 
 详细说明见 [常见问题与排错](docs/常见问题与排错.md)。
 
