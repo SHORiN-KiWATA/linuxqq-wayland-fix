@@ -4,6 +4,9 @@
 //      计算属性不读任何实例状态，只能改组件定义：Vue 在创建实例时读 computed 选项，
 //      所以改一次组件类型，之后新渲染的气泡都直接可播放；改之前已经渲染出来的，
 //      单独把实例上的 isSupported 改掉并强制重绘。
+//   3. 语音消息的右键菜单补上「转文字」（#73）：QQ 的菜单是命令式渲染的，拿不到菜单项数据，
+//      所以在菜单弹出时克隆一个现有菜单项插到最前面，点击时调气泡组件自己的
+//      handleTranslateClick（和气泡外的「转文字」按钮一样），再按 Escape 关掉菜单。
 // 找不到组件（QQ 改版）时什么都不做，气泡仍显示「暂不支持」。
 (() => {
     if (window.__qqfixPtt) return;
@@ -106,12 +109,62 @@
         }
     }
 
+    // ---------------- 右键菜单补「转文字」 ----------------
+    const MENU = 'aio-right-click-menu';
+    const XLINK = 'http://www.w3.org/1999/xlink';
+    let ctxTarget = null;
+    let ctxTime = 0;
+    document.addEventListener('contextmenu', event => {
+        ctxTarget = event.target;
+        ctxTime = Date.now();
+    }, true);
+
+    function addTranslateItem(menu) {
+        try {
+            if (!(ctxTarget instanceof Element) || Date.now() - ctxTime > 2000) return;
+            const container = ctxTarget.closest('.ptt-message__container');
+            const el = container && container.querySelector('.ptt-element');
+            if (!el) return;
+            const items = [...menu.querySelectorAll('.q-context-menu-item')];
+            if (!items.length || items.some(i => (i.textContent || '').trim() === '转文字')) return;
+            // 文字已经展开就不补（再点一次是收起，菜单名不对）。文字区和 .ptt-element 是兄弟节点
+            const area = container.querySelector('.ptt-element__bottom-area');
+            if (area && area.style.display !== 'none') return;
+            const owner = findOwner(el);
+            if (!owner || !owner.proxy || typeof owner.proxy.handleTranslateClick !== 'function') return;
+
+            const item = items[0].cloneNode(true); // 不带 Vue 的事件监听
+            item.removeAttribute('id');
+            item.setAttribute('tabindex', '-1');
+            const text = item.querySelector('.q-context-menu-item__text');
+            if (text) text.textContent = '转文字';
+            const use = item.querySelector('use');
+            if (use) use.setAttributeNS(XLINK, 'xlink:href', '/_upper_/resource/icons/textextract_24.svg#textextract_24');
+            item.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                try {
+                    owner.proxy.handleTranslateClick();
+                } catch (error) {
+                    console.warn('[qq-ptt] 转文字失败', error);
+                }
+                menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+            }, true);
+            items[0].before(item);
+        } catch (error) {
+            console.warn('[qq-ptt] 无法补上「转文字」菜单项', error);
+        }
+    }
+
     let pending = false;
     function scan() {
         pending = false;
         document.querySelectorAll(SELECTOR).forEach(enable);
     }
-    new MutationObserver(() => {
+    new MutationObserver(records => {
+        for (const record of records)
+            for (const node of record.addedNodes)
+                if (node instanceof Element && node.classList.contains(MENU)) addTranslateItem(node);
         if (!pending && document.querySelector(SELECTOR)) {
             pending = true;
             requestAnimationFrame(scan);
