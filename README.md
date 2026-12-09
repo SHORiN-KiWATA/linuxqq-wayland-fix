@@ -47,6 +47,12 @@
 
   https://github.com/user-attachments/assets/36b6b031-19d0-4af2-9def-4e1a63a7ce11
   
+- 语音消息
+
+  Linux QQ 收到的语音消息只显示「暂不支持该功能，请用手机 QQ 查看」：QQ 的语音播放模块在 Linux 包里是 macOS 版本，加载不了。
+
+  修复后语音气泡恢复成 QQ 原生的样子，可以播放、暂停、拖动进度。语音用 QQ 自带的解码器解码，不改动 QQ 的任何文件，也不需要沙盒。
+
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
 ## 注意事项和兼容性
