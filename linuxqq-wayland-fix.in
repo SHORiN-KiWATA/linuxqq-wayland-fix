@@ -25,6 +25,7 @@
 #   QQ_SCREENSHOT_FIX_DISABLE=1 关闭截图防闪退（排查问题用）
 #   QQ_SCREENSHOT_KDE=0       关闭 KDE 的 KWin ScreenShot2 截图路径（排查问题用）
 #   QQ_BORDER_FIX_DISABLE=1   关闭窗口修补（共享边框隐藏、截图覆盖层标题与全屏、视频转系统播放器；排查问题用）
+#   QQ_PTT_FIX_DISABLE=1      关闭语音消息播放（QQ 里的语音照旧显示「暂不支持该功能」）
 #   QQ_WAYLAND_FIX_VIDEO_PLAYER  QQ 播不了的视频（HEVC/H.265、10bit H.264、mkv 等，原本黑屏）交给谁：
 #                             auto（默认，有默认视频播放器就交给它）| system | qq（不转，保持黑屏）
 
@@ -36,6 +37,8 @@ SCREENSHARE_LIB="$LIBDIR/libqq-wl-portal.so"
 CLIPBOARD_LIB="$LIBDIR/libqq-clipbridge.so"
 SCREENSHOT_LIB="$LIBDIR/libqq-screenshot.so"
 BORDERFIX_LIB="$LIBDIR/libqq-borderfix.so"
+INJECT_LIB="$LIBDIR/libqq-inject.so"
+INJECT_ENTRY="$LIBDIR/inject/main.cjs"
 LOG="${QQ_WAYLAND_FIX_LOG:-${XDG_RUNTIME_DIR:-/tmp}/linuxqq-wayland-fix.log}"
 QQ_CRASH_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/QQ/crash_files"
 CRASH_KEEP="${XDG_CACHE_HOME:-$HOME/.cache}/linuxqq-wayland-fix/crash"
@@ -453,6 +456,12 @@ default_video_app() {
     LD_PRELOAD= xdg-mime query default video/mp4 2>/dev/null | head -1
 }
 
+# 语音消息播放：libqq-inject.so 把 QQ 主进程的入口换成 inject/main.cjs，接管 QQ 的音频接口。
+ptt_enabled() {
+    [[ -z "${QQ_PTT_FIX_DISABLE:-}" || "${QQ_PTT_FIX_DISABLE}" == 0 ]] &&
+        [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" && -x "$LIBDIR/qq-ptt-decode" ]]
+}
+
 clipboard_state() {
     if clipboard_auto_disabled; then
         echo "off(kde)"
@@ -668,6 +677,13 @@ doctor() {
         fi
     fi
     [[ -r "$BORDERFIX_LIB" ]] && pass "窗口修补（共享边框/截图覆盖层）: $BORDERFIX_LIB" || note "找不到 $BORDERFIX_LIB（共享边框会变成窗口、截图覆盖层不平铺）"
+    if ptt_enabled; then
+        pass "语音消息播放: 已启用（$INJECT_LIB）"
+    elif [[ -n "${QQ_PTT_FIX_DISABLE:-}" && "${QQ_PTT_FIX_DISABLE}" != 0 ]]; then
+        note "语音消息播放: 已由 QQ_PTT_FIX_DISABLE 关闭"
+    else
+        note "语音消息播放: 缺少 $INJECT_LIB、$INJECT_ENTRY 或 $LIBDIR/qq-ptt-decode，未启用"
+    fi
     case "$(video_player_mode)" in
         system)
             local va; va=$(default_video_app)
@@ -941,10 +957,13 @@ fi
 export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
 
 preload=""
-for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB"; do
+for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$INJECT_LIB"; do
     [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue
+    [[ "$lib" == "$INJECT_LIB" ]] && ! ptt_enabled && continue
     [[ -r "$lib" ]] && preload="${preload:+$preload:}$lib"
 done
+# libqq-inject.so 让 QQ 主进程先加载这个入口（语音消息播放），再照常启动
+ptt_enabled && export QQ_WAYLAND_FIX_INJECT="$INJECT_ENTRY"
 export LD_PRELOAD="$preload${LD_PRELOAD:+:$LD_PRELOAD}"
 
 # XDG_SESSION_TYPE=x11：让 QQ 界面与音视频 SDK 不拦截共享；
@@ -968,7 +987,7 @@ if restrict_vulkan_icds; then
 fi
 
 keep_crash_records
-{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state) video=$QQ_WAYLAND_FIX_VIDEO_PLAYER"; } >"$LOG" 2>/dev/null || LOG=/dev/null
+{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state) video=$QQ_WAYLAND_FIX_VIDEO_PLAYER ptt=$(ptt_enabled && echo on || echo off)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
 
 # auto 选了 vulkan 时盯住启动阶段（见 angle_fallback_key）。用双重 fork 脱离 QQ：
 # 监视进程不做 QQ 的子进程，退出时不会在 QQ 下面留僵尸。

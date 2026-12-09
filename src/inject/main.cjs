@@ -1,0 +1,14 @@
+// QQ 主进程的入口（由 libqq-inject.so 改 package.json 的 main 指过来）。
+// 先装上本项目的 JS 修复，再加载 QQ 原来的入口。修复出任何错都不能挡住 QQ 启动。
+'use strict';
+
+const original = process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
+delete process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
+
+try {
+    require('./ptt.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
+}
+
+require(original);
