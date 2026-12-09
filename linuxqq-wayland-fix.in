@@ -915,6 +915,18 @@ if [[ -z "$QQ" ]]; then
     exit 1
 fi
 
+# 记下启动器改动之前的环境，QQ 专用的 xdg-open（$LIBDIR/bin）打开链接、文件前会恢复它，
+# 免得浏览器等程序继承 XDG_SESSION_TYPE=x11 和注入库。已经记过就不再记（auto 回退重开时）。
+if [[ -z "${QQ_WAYLAND_FIX_ORIG:-}" ]]; then
+    export QQ_WAYLAND_FIX_ORIG=1
+    for var in XDG_SESSION_TYPE LD_PRELOAD MESA_SHADER_CACHE_DISABLE VK_DRIVER_FILES PATH; do
+        if [[ -v $var ]]; then
+            export "QQ_WAYLAND_FIX_ORIG_SET_$var=1" "QQ_WAYLAND_FIX_ORIG_$var=${!var}"
+        fi
+    done
+    [[ -x "$LIBDIR/bin/xdg-open" ]] && export PATH="$LIBDIR/bin:$PATH"
+fi
+
 # 在设 LD_PRELOAD 之前查（会跑 xdg-mime），结果交给 libqq-borderfix。
 export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
 

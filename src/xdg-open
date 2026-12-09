@@ -1,0 +1,36 @@
+#!/bin/sh
+# QQ 专用的 xdg-open：启动器把本目录放在 QQ 的 PATH 最前面。
+#
+# QQ 运行在修复用的环境里（XDG_SESSION_TYPE=x11、LD_PRELOAD 注入库、
+# MESA_SHADER_CACHE_DISABLE、混合显卡下的 VK_DRIVER_FILES）。QQ 打开链接或文件时
+# 调用 xdg-open，浏览器等程序会继承这些设置：Chrome 在 Wayland 桌面上以 X11 启动，
+# 注入库也被带进去。这里先恢复启动 QQ 之前的环境（启动器存在 QQ_WAYLAND_FIX_ORIG_*），
+# 再交给系统的 xdg-open。
+
+self_dir=$(dirname -- "$0")
+
+if [ -n "${QQ_WAYLAND_FIX_ORIG:-}" ]; then
+    for var in XDG_SESSION_TYPE LD_PRELOAD MESA_SHADER_CACHE_DISABLE VK_DRIVER_FILES PATH; do
+        if eval "[ -n \"\${QQ_WAYLAND_FIX_ORIG_SET_$var:-}\" ]"; then
+            eval "export $var=\"\${QQ_WAYLAND_FIX_ORIG_$var}\""
+        else
+            unset "$var"
+        fi
+        unset "QQ_WAYLAND_FIX_ORIG_$var" "QQ_WAYLAND_FIX_ORIG_SET_$var"
+    done
+    unset QQ_WAYLAND_FIX_ORIG
+fi
+
+# 不管环境从哪来，都把自己从 PATH 里去掉，免得找回到自己
+new_path=
+old_ifs=$IFS
+IFS=:
+for d in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do
+    [ "$d" -ef "$self_dir" ] && continue
+    new_path=${new_path:+$new_path:}$d
+done
+IFS=$old_ifs
+PATH=$new_path
+export PATH
+
+exec xdg-open "$@"
