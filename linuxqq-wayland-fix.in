@@ -11,7 +11,7 @@
 # 环境变量：
 #   QQ_WAYLAND_FIX_QQ         QQ 的启动命令（默认先找 PATH 里的 linuxqq，再找 /opt/QQ/qq）
 #   QQ_WAYLAND_FIX_LOG        日志文件（默认 $XDG_RUNTIME_DIR/linuxqq-wayland-fix.log）
-#   QQ_WAYLAND_FIX_ANGLE      ANGLE 后端：auto（默认，检测到 Vulkan 时用 vulkan）| vulkan | swiftshader | off
+#   QQ_WAYLAND_FIX_ANGLE      ANGLE 后端：auto（默认，检测到 Vulkan 且显示 GPU 不是 NVIDIA 时用 vulkan）| vulkan | swiftshader | off
 #                             auto 下 vulkan 画不出窗口时会自动改用默认后端重开，并记住这块显卡（QQ 更新后重试）
 #   VK_DRIVER_FILES           Vulkan 设备列表。混合显卡下不设时，启动器会自动限定到显示 GPU
 #                             （规避观看共享花屏，见 docs/原理详解.md#附观看共享花屏）；自己设了就不动
@@ -302,7 +302,7 @@ vulkan_available() {
 angle_mode() {
     case "${QQ_WAYLAND_FIX_ANGLE:-auto}" in
         auto)
-            if vulkan_available && ! angle_vulkan_failed; then echo vulkan; else echo none; fi
+            if vulkan_available && ! angle_vulkan_failed && ! display_on_nvidia; then echo vulkan; else echo none; fi
             ;;
         vulkan | swiftshader) echo "${QQ_WAYLAND_FIX_ANGLE}" ;;
         off | default | none | "") echo none ;;
@@ -335,6 +335,13 @@ display_gpu_vendor() {
     local d
     d=$(display_gpu_dev) || return 1
     cat "$d/vendor"
+}
+
+# 显示 GPU 是 NVIDIA：auto 不选 vulkan。NVIDIA 的 Vulkan 路径可用时观看共享照样花屏
+# （见 docs/原理详解.md#附观看共享花屏），vulkan 后端规避不了；而且 QQ 3.2.35 起在
+# NVIDIA 上导入 DMA-BUF 失败，GPU 进程连崩、窗口出不来（issue #64）。
+display_on_nvidia() {
+    [[ "$(display_gpu_vendor 2>/dev/null)" == 0x10de ]]
 }
 
 # ANGLE Vulkan 在部分显卡上画不出窗口（issue #48：Intel 核显上 Skia 建不了 SkSurface，GPU 进程连崩，
@@ -386,8 +393,9 @@ process_alive() {
 }
 
 # 启动阶段的监视（后台运行；$1 是 QQ 主进程，即 exec 之前的启动器自己，其余是 QQ 的参数）：
-# 20 秒内 GPU 进程因为建不了 SkSurface 崩了两次以上，就记下这块显卡（angle_fallback_key），
-# 结束 QQ，改用默认后端重开。日志每次启动都会截断，所以直接数整个文件。
+# 20 秒内 GPU 进程崩了 3 次以上，或崩了 2 次且日志里有 ANGLE Vulkan 画不出来的特征
+# （#48：建不了 SkSurface；#64：DMA-BUF 导入失败），就记下这块显卡（angle_fallback_key），
+# 结束 QQ，改用默认后端重开。主进程这时还活着，只是没有窗口。日志每次启动都会截断，所以直接数整个文件。
 watch_angle_vulkan() {
     local qq_pid=$1 i preload=${LD_PRELOAD-}
     shift
@@ -395,9 +403,9 @@ watch_angle_vulkan() {
     for ((i = 0; i < 40; i++)); do
         sleep 0.5
         process_alive "$qq_pid" || return 0
-        LC_ALL=C awk '/Unable to initialize SkSurface/ { s++ }
+        LC_ALL=C awk '/Unable to initialize SkSurface|Unable to initialize binding from pixmap|DmaBufImageSiblingVkLinux/ { s++ }
                       /GPU process exited unexpectedly/ { g++ }
-                      END { exit !(s >= 1 && g >= 2) }' "$LOG" && break
+                      END { exit !(g >= 3 || (s >= 1 && g >= 2)) }' "$LOG" && break
     done
     (( i < 40 )) || return 0
 
@@ -681,6 +689,8 @@ doctor() {
         none)
             if [[ "${QQ_WAYLAND_FIX_ANGLE:-auto}" == auto ]] && vulkan_available && angle_vulkan_failed; then
                 note "ANGLE 后端: 默认（vulkan 在这块显卡上画不出窗口，已自动改用默认后端；QQ 更新后会重新尝试，删除 $(tilde "$ANGLE_FALLBACK") 可立即重试）"
+            elif [[ "${QQ_WAYLAND_FIX_ANGLE:-auto}" == auto ]] && vulkan_available && display_on_nvidia; then
+                pass "ANGLE 后端: 默认（显示 GPU 为 NVIDIA，vulkan 后端无法规避观看共享花屏，且可能导致窗口无法显示，故不启用）"
             else
                 note "ANGLE 后端: 默认；若观看共享花屏，可设 QQ_WAYLAND_FIX_ANGLE=swiftshader（较慢）或改用 X11，见 docs/原理详解.md#附观看共享花屏"
             fi
