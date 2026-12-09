@@ -79,7 +79,7 @@ XWayland 和各个桌面的 xdg-desktop-portal 需要正常工作，以下是兼
 
 QQ 本体需另外安装（[官方下载](https://im.qq.com/linuxqq/)）。
 
-这个项目目前仅支持原生的 `linuxqq` 和 Appimage 版的 `linuxqq-appimage`，Flatpak之类的沙盒版暂不支持。
+这个项目目前仅支持原生的 `linuxqq` 和 Appimage 版的 `linuxqq-appimage`，Flatpak之类的沙盒版不做支持。沙盒总是让问题变得复杂，增加维护负担，如果有相关需要可以找找 fork 或者自行开发。
 
 - Arch Linux
 
