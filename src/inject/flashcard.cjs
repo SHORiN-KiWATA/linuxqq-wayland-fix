@@ -28,6 +28,8 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 
+const flashsend = require('./flashsend.cjs');
+
 const TAG = '[qq-flashcard]';
 const KEY = '9EB18BB9ED457684';   // qfile 免登录网关的公开 HMAC-SHA1 密钥
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
@@ -392,6 +394,7 @@ function install() {
         log('已由 QQ_FLASHCARD_DISABLE 关闭');
         return;
     }
+    flashsend.install();   // 要赶在 QQ 加载 wrapper.node 之前
     const debugDom = !!process.env.QQ_FLASHCARD_DOM_DEBUG;
     const renderer = fs.readFileSync(RENDERER_JS, 'utf8');
     const call = (wc, fn, ...args) => wc.isDestroyed() ? Promise.resolve() :
@@ -428,6 +431,8 @@ function install() {
         for (const a of Array.isArray(r.actions) ? r.actions : [])
             if (a && ['copy', 'saveas', 'copylink'].includes(a.op) && typeof a.code === 'string' && CODE_RE.test(a.code) &&
                 Number.isInteger(a.idx)) fileAction(wc, a);
+        for (const peer of Array.isArray(r.send) ? r.send.slice(0, 1) : [])
+            flashsend.send(wc, peer, msg => call(wc, '__qqFlashcardToast', msg));
         for (const code of codes(r.browse))
             shell.openExternal(`https://qfile.qq.com/q/${code}`).catch(error => log('打开浏览器失败', errMsg(error)));
     }

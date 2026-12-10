@@ -14,12 +14,14 @@
     window.__qqFlashcard = true;
 
     const RE = /qfile\.qq\.com\/q\/([A-Za-z0-9_-]{1,64})/;
+    // 引用框：引用闪传消息时，新消息气泡里会带着被引用的链接，不能把整条新消息当成闪传
+    const REPLY_SEL = '.reply-element';
     const SKIP_SEL = '.recent-contact-item,.recent-contact,.viewport-list,.list-toggler,.two-col-layout__aside,' +
-        '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask';
+        '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask,' + REPLY_SEL;
     const BUBBLE_SEL = '.msg-content-container';
     const HIDE_IF_REST_UNDER = 40;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
 
-    const q = { meta: new Set(), open: [], download: [], reveal: [], actions: [] };
+    const q = { meta: new Set(), open: [], download: [], reveal: [], actions: [], send: [] };
     const metas = new Map();       // code -> meta
     const progress = new Map();    // code -> 最近一次进度
     const entries = new Map();     // 气泡/锚点元素 -> {code, card, hidden}
@@ -302,6 +304,14 @@
         for (const e of entries.values()) if (e.code === code) renderCard(e.card);
     }
 
+    // 气泡的文字，不算引用框里的
+    function ownText(el) {
+        if (!el.querySelector(REPLY_SEL)) return el.textContent || '';
+        const c = el.cloneNode(true);
+        c.querySelectorAll(REPLY_SEL).forEach(r => r.remove());
+        return c.textContent || '';
+    }
+
     // 文本节点 -> 卡片挂在哪：优先 QQ 的消息气泡，找不到退回按类名猜
     function locate(textNode) {
         const host = textNode.parentElement;
@@ -309,8 +319,7 @@
         if (bubble) {
             // QQ 下发的闪传消息是固定话术：「[ 对方通过QQ闪传发送文件给你，请打开链接查看：<链接>
             // 更新QQ立享免费极速下载，升级链接：<链接>（Linux、鸿蒙暂不支持）]」，整条换成卡片
-            const text = bubble.textContent || '';
-            const rest = text.replace(/https?:\/\/\S+/g, '').trim();
+            const rest = ownText(bubble).replace(/https?:\/\/\S+/g, '').trim();
             return { anchor: bubble, hide: /QQ闪传/.test(rest) || rest.length < HIDE_IF_REST_UNDER };
         }
         let anchor = host;
@@ -330,9 +339,10 @@
 
     function scan() {
         if (!document.body) return;
+        addSendItems();
         // 先核对已有卡片：节点被移除或被 Vue 复用成别的消息时撤掉
         for (const [anchor, e] of entries) {
-            const m = anchor.isConnected && e.card.isConnected && RE.exec(anchor.textContent || '');
+            const m = anchor.isConnected && e.card.isConnected && RE.exec(ownText(anchor));
             if (!m || m[1] !== e.code) dropEntry(anchor, e);
             else if (e.hidden) skin(e.card, anchor, true);
         }
@@ -589,6 +599,63 @@
         }
     }
 
+    // ---------- 发送闪传：「文件」按钮下拉菜单里补一项 ----------
+    // 菜单项照抄「发送离线文件」（克隆不带 Vue 的事件），图标用 QQ 自带的闪传图标。
+    // 点了把当前聊天交给主进程（flashsend.cjs）：弹文件选择框、建闪传、发送。
+    const SEND_MENU = '#id-func-bar-folder .bar-more-menu-inner';
+
+    // 当前聊天：聊天区根组件的 props.peer（同时带 msgLogger）；找不到就看整个窗口是不是只有一个 peer
+    function currentPeer() {
+        const host = document.querySelector('[data-v-app]') || document.querySelector('#app');
+        const stack = [host && host._vnode], seen = new Set(), all = new Map();
+        let root = null, guard = 0;
+        while (stack.length && guard++ < 300000) {
+            const vn = stack.pop();
+            if (!vn || typeof vn !== 'object') continue;
+            const c = vn.component;
+            if (c && !seen.has(c)) {
+                seen.add(c);
+                try {
+                    const p = c.props && c.props.peer;
+                    if (p && p.peerUid) {
+                        const v = { chatType: p.chatType, peerUid: String(p.peerUid) };
+                        all.set(v.chatType + ':' + v.peerUid, v);
+                        if ('msgLogger' in c.props) root = v;
+                    }
+                } catch {}
+                stack.push(c.subTree);
+            }
+            if (Array.isArray(vn.children)) stack.push(...vn.children);
+            if (vn.suspense) stack.push(vn.suspense.activeBranch);
+        }
+        return root || (all.size === 1 ? [...all.values()][0] : null);
+    }
+
+    function addSendItems() {
+        document.querySelectorAll(SEND_MENU).forEach(inner => {
+            if (inner.querySelector('[data-qq-fc-send]')) return;
+            const tpl = inner.querySelector('.q-context-menu-item');
+            if (!tpl) return;
+            const item = tpl.cloneNode(true);
+            item.removeAttribute('id');
+            item.dataset.qqFcSend = '';
+            item.setAttribute('aria-label', '发送闪传');
+            const text = item.querySelector('.q-context-menu-item__text');
+            if (text) text.textContent = '发送闪传';
+            const use = item.querySelector('use');
+            if (use) use.setAttribute('href', '/_upper_/resource/icons/fast_folder_24.svg#fast_folder_24');
+            item.addEventListener('click', e => {
+                e.stopPropagation();
+                const peer = currentPeer();
+                if (peer) q.send.push(peer);
+                else toast('发送闪传失败：不知道当前是哪个聊天');
+                // 关菜单：QQ 的这个菜单在内部收到 Escape 时关闭（点遮罩不行，实测）
+                inner.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+            }, true);
+            inner.appendChild(item);
+        });
+    }
+
     // ---------- 调试 ----------
     function describe(node, anchor, hide) {
         const chain = [];
@@ -604,6 +671,7 @@
             meta: [...q.meta], open: q.open.splice(0), download: q.download.splice(0),
             reveal: reveal.filter(x => !x.startsWith('browse:')),
             actions: q.actions.splice(0),
+            send: q.send.splice(0),
             browse: reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
             debug: debugQ.splice(0),
         };
