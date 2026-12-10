@@ -16,7 +16,8 @@
 // 缩略图不一定在：内核只在某些情况下（自动下载设置、机器人框架替你下载等）预先下载它。
 // 读不出来、而且卡片真的出现在屏幕上时，让主进程调内核的 downloadRichMedia（thumbSize 750）下载
 // （对图片文件这其实就是原图，所以只下看得见的，滚动经过的不下）；下载期间保持普通卡片，
-// 主进程确认下载完再通知这里读一次。
+// 主进程确认下载完再通知这里读一次；下载失败/超时/文件损坏时主进程通知 __qqfixFileThumbFail，
+// 这里按 5/10/15 秒退避重试，最多 3 次。
 // 卡片对应哪条消息从 Vue 组件的 props.msgElement 读；节点被复用给别的消息时会重新核对。
 (() => {
     if (window.__qqfixFileThumb) return;
@@ -24,9 +25,15 @@
 
     const SELECTOR = '.file-element';
     const MAX = 324, MIN_W = 130, MIN_H = 140;   // 和 QQ 自己的图片预览一样
+    const MAX_SIZE = 10 << 20;      // 超过这个大小的文件不自动下（和主进程一致）
+    const RETRY_MAX = 3, RETRY_BASE = 5000;
     const owners = new WeakMap();   // .file-element -> {c: 文件组件, rec: 所在消息的 msgRecord}
     const dlQueue = [];             // 要下载缩略图的 {msgId, chatType, peerUid, elementId, thumb, size}
+    const badQueue = [];            // 主进程说已就绪、但这里解码失败的缩略图路径
     const requested = new Set();    // 已请求下载的缩略图路径
+    const ready = new Set();        // 主进程已通知就绪的缩略图路径
+    const retry = new Map();        // 缩略图路径 -> {count, next}；失败后的退避重试
+    const retryTimers = new Map();  // 缩略图路径 -> setTimeout
     const visible = new WeakSet();  // 出现在屏幕上的卡片
     const watched = new WeakSet();
     const io = new IntersectionObserver(entries => {
@@ -78,14 +85,29 @@
         return null;
     }
 
+    function armRetry(thumb, delay) {
+        if (retryTimers.has(thumb)) return;
+        retryTimers.set(thumb, setTimeout(() => {
+            retryTimers.delete(thumb);
+            schedule();
+        }, delay));
+    }
+
     function requestDownload(o, thumb) {
         if (requested.has(thumb)) return;
         const me = o.c.props.msgElement, rec = o.rec;
         if (!rec || !me || !me.elementId) return;
-        requested.add(thumb);
         const fe = me.fileElement || {};
-        dlQueue.push({ msgId: String(rec.msgId), chatType: rec.chatType, peerUid: String(rec.peerUid),
-            elementId: String(me.elementId), thumb, size: Number(fe.fileSize || 0), md5: String(fe.fileMd5 || '') });
+        const size = Number(fe.fileSize || 0);
+        if (size > MAX_SIZE) return;             // 和主进程一致：大文件不自动下
+        const st = retry.get(thumb) || { count: 0 };
+        if (st.count >= RETRY_MAX) return;
+        const wait = st.next ? st.next - Date.now() : 0;
+        if (wait > 0) { armRetry(thumb, wait); return; }
+        requested.add(thumb);
+        retry.set(thumb, { count: st.count + 1 });
+        dlQueue.push({ msgId: String(rec.msgId), chatType: Number(rec.chatType), peerUid: String(rec.peerUid),
+            elementId: String(me.elementId), thumb, size, md5: String(fe.fileMd5 || '') });
     }
 
     // 读缩略图的尺寸；读不出来就是还没下载好
@@ -94,10 +116,21 @@
         const img = new Image();
         img.onload = () => {
             const r = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1;
+            // 能读出来就是好了：清掉请求/重试状态（主进程可能还没发 ready，不影响显示）
+            requested.delete(path);
+            ready.delete(path);
+            retry.delete(path);
+            const t = retryTimers.get(path);
+            if (t) { clearTimeout(t); retryTimers.delete(path); }
             sizes.set(path, r);
             schedule();
         };
-        img.onerror = () => { sizes.set(path, 'error'); schedule(); };
+        img.onerror = () => {
+            // 主进程刚说就绪、这里却解码失败：多半是截断/损坏的缓存，让主进程删掉再重下
+            if (ready.delete(path)) badQueue.push({ bad: true, thumb: path });
+            sizes.set(path, 'error');
+            schedule();
+        };
         img.src = urlOf(path);
     }
 
@@ -186,10 +219,42 @@ ${SELECTOR}[data-qqfix-pic] .file-status-mask{background:transparent!important}
         pending = true;
         requestAnimationFrame(scan);
     }
-    window.__qqfixFileThumbPoll = () => dlQueue.splice(0);
-    window.__qqfixFileThumbReady = thumb => { sizes.delete(thumb); schedule(); };
+    window.__qqfixFileThumbPoll = () => dlQueue.splice(0).concat(badQueue.splice(0));
+    window.__qqfixFileThumbReady = thumb => {
+        requested.delete(thumb);
+        ready.add(thumb);
+        sizes.delete(thumb);
+        // 先别清 retry：万一文件头能过、实际解码失败，还要靠它限制重试次数
+        const st = retry.get(thumb);
+        if (st && st.count < RETRY_MAX) {
+            st.next = Date.now() + RETRY_BASE * st.count;
+            retry.set(thumb, st);
+            armRetry(thumb, RETRY_BASE * st.count);
+        }
+        schedule();
+    };
+    window.__qqfixFileThumbFail = thumb => {
+        requested.delete(thumb);
+        sizes.delete(thumb);
+        const st = retry.get(thumb) || { count: 1 };
+        if (st.count < RETRY_MAX) {
+            st.next = Date.now() + RETRY_BASE * st.count;
+            retry.set(thumb, st);
+            console.log('[qq-filethumb] 稍后重试', thumb, st.count);
+            armRetry(thumb, RETRY_BASE * st.count);
+        }
+        schedule();
+    };
 
-    new MutationObserver(() => { if (document.querySelector(SELECTOR)) schedule(); })
-        .observe(document.documentElement, { childList: true, subtree: true });
+    new MutationObserver(mutations => {
+        let relevant = false;
+        for (const m of mutations) {
+            if (m.type === 'attributes') {
+                // QQ 下载完会把 .normal-file 换成它自己的预览，class 变了要重新扫描去撤掉覆盖
+                if (m.target instanceof Element && m.target.matches(SELECTOR)) { relevant = true; break; }
+            } else if (document.querySelector(SELECTOR)) { relevant = true; break; }
+        }
+        if (relevant) schedule();
+    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     scan();
 })();
