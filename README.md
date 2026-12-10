@@ -67,6 +67,12 @@
 
   修复后只把语音通话的录音缓冲改为 30 ms，对方听到的延迟降到 0.2～0.5 秒，不影响 QQ 的其它音频。可以用 `QQ_VOICE_LATENCY_MSEC` 调整毫秒数，设为 0 恢复原样。
 
+- 闪传
+
+  修复后闪传应该能正常使用并且支持右键复制、另存为等操作。
+
+  https://github.com/user-attachments/assets/8bdaf99c-2406-41c7-bd1a-284154445cc1
+
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
 ## 注意事项和兼容性
