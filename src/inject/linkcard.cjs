@@ -9,7 +9,7 @@
 // 超时 8 秒、响应体上限 512KB，结果落盘缓存 7 天。
 'use strict';
 
-const { app, protocol, shell } = require('electron');
+const { app, protocol, shell, ipcMain, session } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -273,6 +273,32 @@ function install() {
     try {
         protocol.registerSchemesAsPrivileged([{ scheme: 'qqlink', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
     } catch (error) { console.log(TAG, '注册 scheme 失败:', error && error.message || error); }
+    const PRELOAD = path.join(__dirname, 'linkcard-preload.js');
+    function addPreload(ses) {
+        try {
+            const list = ses.getPreloads ? ses.getPreloads() : [];
+            if (list.indexOf(PRELOAD) >= 0) return;
+            ses.setPreloads(list.concat(PRELOAD));
+            console.log(TAG, '已挂 preload 桥');
+        } catch (error) { console.log(TAG, '挂 preload 失败:', error && error.message || error); }
+    }
+    app.on('session-created', ses => addPreload(ses));
+    app.whenReady().then(() => { try { addPreload(session.defaultSession); } catch (error) {} }).catch(() => {});
+
+    // 渲染层通过 preload 桥发来的请求
+    try {
+        ipcMain.on('qq-linkcard:req', (event, token, url) => {
+            const wc = event && event.sender;
+            if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || url.length > 800) return;
+            meta(url).then(data => {
+                if (wc && !wc.isDestroyed()) wc.send('qq-linkcard:data', String(token), data);
+            }).catch(error => console.log(TAG, '抓取失败 ' + url.slice(0, 80) + ' : ' + (error && error.message || error)));
+        });
+        ipcMain.on('qq-linkcard:open', (_event, url) => {
+            if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+        });
+    } catch (error) { console.log(TAG, '注册 ipc 失败:', error && error.message || error); }
+
     app.whenReady().then(register).catch(() => {});
     if (!(process.env.QQ_LINKCARD_NO_PREFETCH && process.env.QQ_LINKCARD_NO_PREFETCH !== '0')) {
         app.whenReady().then(() => setTimeout(() => { warmup().catch(() => {}); }, 8000)).catch(() => {});

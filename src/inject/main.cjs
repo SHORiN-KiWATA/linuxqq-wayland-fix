@@ -29,6 +29,20 @@ try {
 
 
 
+// 气泡商城在 bubbleskin 分支上；这个分支单独构建时按存在性挂载，缺了就当没有。
+{
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const opt = name => path.join(__dirname, name);
+    if (fs.existsSync(opt('bubblemarket.cjs'))) {
+        try { require('./bubblemarket.cjs').install(); }
+        catch (error) { console.error('[qq-inject] 气泡商城加载失败:', error && error.stack || error); }
+    } else if (fs.existsSync(opt('bubbleskin.cjs'))) {
+        try { require('./bubbleskin.cjs').install(); }
+        catch (error) { console.error('[qq-inject] 聊天气泡皮肤加载失败:', error && error.stack || error); }
+    }
+}
+
 try {
     require('./linkcard.cjs').install();
 } catch (error) {

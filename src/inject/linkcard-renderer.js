@@ -87,7 +87,10 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         card.addEventListener('click', ev => {
             ev.preventDefault();
             ev.stopPropagation();
-            try { console.log('[qq-linkcard-open] ' + url); } catch (e) { warn(e); }
+            try {
+                if (window.__qqLinkCard && typeof window.__qqLinkCard.open === 'function') window.__qqLinkCard.open(url);
+                else console.log('[qq-linkcard-open] ' + url);
+            } catch (e) { warn(e); }
         });
 
         function fallbackIcon() {
@@ -120,7 +123,19 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         });
         const token = 'lc' + (++seq) + '-' + Math.random().toString(36).slice(2, 8);
         (window.__qqLinkCardWait = window.__qqLinkCardWait || {})[token] = deliver;
-        try { console.log('[qq-linkcard-req] ' + token + ' ' + url); } catch (e) { warn(e); }
+        // 优先走 preload 暴露的 ipc 桥；没有桥（旧版没挂上）才退回 console 信令
+        if (window.__qqLinkCard && typeof window.__qqLinkCard.request === 'function') {
+            window.__qqLinkCard.request(token, url);
+            if (!window.__qqLinkCardBound && typeof window.__qqLinkCard.onData === 'function') {
+                window.__qqLinkCardBound = true;
+                window.__qqLinkCard.onData((tok, data) => {
+                    const hit = (window.__qqLinkCardWait || {})[tok];
+                    if (hit) { hit(data); delete window.__qqLinkCardWait[tok]; }
+                });
+            }
+        } else {
+            try { console.log('[qq-linkcard-req] ' + token + ' ' + url); } catch (e) { warn(e); }
+        }
         // 十秒还没回来就先用兜底图标，别一直空着
         setTimeout(() => { try { if (icon.isConnected && !icon.src) fallbackIcon(); } catch (e) {} }, 10000);
         if (!desc.textContent) desc.style.display = 'none';
