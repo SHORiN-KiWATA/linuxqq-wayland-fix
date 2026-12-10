@@ -27,4 +27,10 @@ try {
     console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./paging.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 消息键盘操作加载失败:', error && error.stack || error);
+}
+
 require(original);
