@@ -27,4 +27,10 @@ try {
     console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./bubbleskin.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 聊天气泡皮肤加载失败:', error && error.stack || error);
+}
+
 require(original);
