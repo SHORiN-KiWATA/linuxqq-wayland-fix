@@ -40,6 +40,19 @@ qq-shanchuan-card lP12Xr4Ua4 -o ~/Pictures
 # → ~/Pictures/闪传_lP12Xr4Ua4.png / .html / _cover.jpg
 ```
 
+## qq-shanchuan-watch — 收到闪传自动画卡片
+
+```bash
+qq-shanchuan-watch          # 前台守护（每 5s 轮询消息库）
+qq-shanchuan-watch --once   # 单次扫描
+qq-shanchuan-watch --seed   # 仅初始化状态
+```
+
+数据源：SnowLuma 容器 OneBot 消息库（volume 直读、只读）。
+检测到新消息含 `qfile.qq.com/q/<code>` 时自动调 `qq-shanchuan-card`
+渲染 PNG 到 `~/Pictures/闪传卡片/`，并 `notify-send` 通知。
+环境变量 `SHANCHUAN_DB` / `SHANCHUAN_OUT` 可改路径。
+
 ## 网关签名说明
 
 `https://qfile.qq.com/http2rpc/gotrpc/noauth/<方法>`，请求头：
