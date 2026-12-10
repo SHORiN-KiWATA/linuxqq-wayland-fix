@@ -210,6 +210,8 @@ static int cache_find(const char *target)
 static long qq_data(const char *target, unsigned char **out)
 {
     int c = cache_find(target);
+    if (c < 0 && (cb_write_only || source_owner == None))
+        return -1;
     if (c < 0)
         return cb_x11_fetch(source_owner, cb_x11_atom(target), out);
     *out = malloc(cache[c].len + 1);
@@ -707,16 +709,23 @@ void *cb_worker(void *arg)
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL);
 
-    int xfd = cb_x11_open();
-    if (xfd < 0) {
-        LOG("cannot connect to X11 (DISPLAY=%s)", getenv("DISPLAY"));
-        return NULL;
+    int xfd = -1;
+    if (!cb_write_only) {
+        xfd = cb_x11_open();
+        if (xfd < 0) {
+            LOG("cannot connect to X11 (DISPLAY=%s)", getenv("DISPLAY"));
+            return NULL;
+        }
     }
     int wfd = cb_wl_open();
     if (wfd < 0)
         return NULL;
-    cb_go_native(cb_xwin, cb_A_CLIPBOARD);
-    LOG("ready (pid %d, %s): QQ's clipboard is the Wayland clipboard", (int)getpid(), cb_wl_protocol());
+    if (cb_write_only) {
+        LOG("write-only (KDE, pid %d, %s): QQ's own clipboard is left to KWin", (int)getpid(), cb_wl_protocol());
+    } else {
+        cb_go_native(cb_xwin, cb_A_CLIPBOARD);
+        LOG("ready (pid %d, %s): QQ's clipboard is the Wayland clipboard", (int)getpid(), cb_wl_protocol());
+    }
     ext_fd = ext_open();
     if (ext_fd < 0)
         LOG("cannot open the clipboard socket for injected JS");
@@ -733,7 +742,7 @@ void *cb_worker(void *arg)
             { xfd, POLLIN, 0 },
             { ext_fd, POLLIN, 0 },
         };
-        int r = poll(p, ext_fd >= 0 ? 4 : 3, XPending(cb_xdpy) ? 0 : -1);
+        int r = poll(p, ext_fd >= 0 ? 4 : 3, cb_xdpy && XPending(cb_xdpy) ? 0 : -1);
         if (r > 0 && (p[0].revents & POLLIN))
             wl_display_read_events(cb_wdpy);
         else
@@ -747,7 +756,8 @@ void *cb_worker(void *arg)
             char buf[64];
             (void)!read(cb_wake_fd(), buf, sizeof(buf));
         }
-        cb_x11_drain();
+        if (cb_xdpy)
+            cb_x11_drain();
 
         uint32_t g = cb_copy_generation();
         if (g != seen) {

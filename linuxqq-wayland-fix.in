@@ -429,7 +429,8 @@ watch_angle_vulkan() {
 }
 
 # KDE Plasma 自带 XWayland↔Wayland 剪贴板同步（KWin/Klipper），与我们的桥冲突会让 QQ 崩溃，
-# 所以 KDE 上默认不预加载剪贴板修复；QQ_CLIPBOARD_FIX_FORCE=1 可强制启用。
+# 所以 KDE 上默认不启用剪贴板修复；QQ_CLIPBOARD_FIX_FORCE=1 可强制启用。
+# 闪传卡片开着时 KDE 上仍预加载它，库自己进入只写模式：不碰 X11 剪贴板，只给闪传写系统剪贴板。
 clipboard_auto_disabled() {
     [[ -z "${QQ_CLIPBOARD_FIX_FORCE:-}" ]] || return 1
     [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* || -n "${KDE_FULL_SESSION:-}" ]]
@@ -473,7 +474,7 @@ inject_enabled() { ptt_enabled || flashcard_enabled; }
 
 clipboard_state() {
     if clipboard_auto_disabled; then
-        echo "off(kde)"
+        flashcard_enabled && echo "write-only(kde)" || echo "off(kde)"
     elif [[ -n "${QQ_CLIPBOARD_FIX_DISABLE:-}" && "${QQ_CLIPBOARD_FIX_DISABLE}" != 0 ]]; then
         echo off
     else
@@ -640,6 +641,7 @@ doctor() {
     [[ -r "$SCREENSHARE_LIB" ]] && pass "屏幕共享修复: $SCREENSHARE_LIB" || bad "找不到 $SCREENSHARE_LIB"
     if clipboard_auto_disabled; then
         note "剪贴板修复: KDE 默认禁用（Plasma 自带同步，QQ 剪贴板照常可用；QQ_CLIPBOARD_FIX_FORCE=1 强制启用）"
+        flashcard_enabled && note "  └ 仍以只写模式加载：只用于闪传复制图片/链接到系统剪贴板"
     elif [[ -r "$CLIPBOARD_LIB" ]]; then
         pass "剪贴板修复: $CLIPBOARD_LIB"
     else
@@ -974,7 +976,7 @@ export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
 
 preload=""
 for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$INJECT_LIB"; do
-    [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue
+    [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && ! flashcard_enabled && continue
     [[ "$lib" == "$INJECT_LIB" ]] && ! inject_enabled && continue
     [[ -r "$lib" ]] && preload="${preload:+$preload:}$lib"
 done

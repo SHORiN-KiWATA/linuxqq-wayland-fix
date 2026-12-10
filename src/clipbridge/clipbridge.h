@@ -10,6 +10,9 @@
 
 /* QQ_CLIPBOARD_DEBUG=1 时多记一些（每次向 QQ 取数据的结果） */
 extern int cb_debug;
+
+/* 只写模式（KDE）：不拦截 QQ 的 X11 剪贴板、不连 X，只给注入的 JS 提供写剪贴板的 socket（见 bridge.c） */
+extern int cb_write_only;
 #define DEBUG(...) do { if (cb_debug) LOG(__VA_ARGS__); } while (0)
 
 /* 库用 -fvisibility=hidden 编译，只有拦截 QQ 调用的函数导出 */

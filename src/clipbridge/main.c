@@ -86,6 +86,7 @@ static int is_qq_main_on_wayland(void)
 /* ---------------- 与后台线程的通信 ---------------- */
 
 static int enabled;
+int cb_write_only;
 static int wake_pipe[2] = { -1, -1 };
 static atomic_int native;                  /* 后台线程就绪，拦截生效 */
 static atomic_ulong clipboard_atom;
@@ -312,15 +313,16 @@ static void init(void)
     if (!getenv("QQ_CLIPBOARD_FIX_FORCE")) {
         /* KDE Plasma 自己会把 XWayland 的剪贴板与 Wayland 双向同步（KWin/Klipper），
          * QQ 的 X11 剪贴板本来就能互通，KDE 默认不启用。 */
+        /* 但闪传卡片等注入的 JS 仍需要写剪贴板：只写模式下不碰 X11，只开写入用的 socket。 */
         const char *de = getenv("XDG_CURRENT_DESKTOP");
         const char *kde = getenv("KDE_FULL_SESSION");
-        if ((de && strstr(de, "KDE")) || (kde && *kde))
-            return;
         if (!is_qq_main_on_wayland())
             return;
+        cb_write_only = (de && strstr(de, "KDE")) || (kde && *kde);
     }
     /* QQ 的剪贴板代码与后台线程并发使用 Xlib；必须在任何 Xlib 调用之前初始化线程支持。 */
-    XInitThreads();
+    if (!cb_write_only)
+        XInitThreads();
     if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK) < 0)
         return;
     pthread_t t;
