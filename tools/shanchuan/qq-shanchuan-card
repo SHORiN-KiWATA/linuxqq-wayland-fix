@@ -227,6 +227,8 @@ a{{color:#1296f5;font-size:13px;text-decoration:none}}
 
 def main():
     args = [a for a in sys.argv[1:]]
+    if "--help" in args or "-h" in args:
+        print(__doc__); sys.exit(0)
     outdir = os.path.expanduser("~/Pictures")
     want_png = want_html = True
     if "-o" in args:

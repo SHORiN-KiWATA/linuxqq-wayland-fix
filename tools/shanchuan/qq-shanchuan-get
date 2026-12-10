@@ -77,6 +77,8 @@ def get_download_urls(ids):
     return urlmap
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
+        print(__doc__); sys.exit(0)
     code = sys.argv[1] if len(sys.argv) > 1 else "lP12Xr4Ua4"
     outdir = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser(f"~/Downloads/qq闪传_{code}")
     fsid, title = get_fileset_code(code)
