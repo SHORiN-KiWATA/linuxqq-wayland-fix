@@ -11,4 +11,10 @@ try {
     console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./flashcard.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 闪传卡片修复加载失败:', error && error.stack || error);
+}
+
 require(original);
