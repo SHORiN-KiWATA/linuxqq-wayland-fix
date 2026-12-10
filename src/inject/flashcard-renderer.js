@@ -99,6 +99,11 @@
   --qfc-text:#e8e9eb;--qfc-text2:#8d9099;--qfc-brand:#2ea6ff;--qfc-brand-hover:#4cb3ff;--qfc-brand-soft:rgba(46,166,255,.14);
   --qfc-shadow:none;--qfc-mask:rgba(0,0,0,.55)}
 [data-qq-fc-hidden]{display:none!important}
+.qq-fc-card,.qq-fc-mask{--qfc-text2:color-mix(in srgb,var(--qfc-text) 55%,transparent);
+  --qfc-line:color-mix(in srgb,var(--qfc-text) 10%,transparent);
+  --qfc-hover:color-mix(in srgb,var(--qfc-bg) 93%,var(--qfc-text));
+  --qfc-bg2:color-mix(in srgb,var(--qfc-bg) 94%,var(--qfc-text))}
+.qq-fc-card.skinned{--qfc-shadow:none}
 .qq-fc-svg{display:block;width:100%;height:100%}
 .qq-fc-bolt{width:12px;height:12px;flex:0 0 auto}
 
@@ -145,6 +150,14 @@
 .qq-fc-row .qq-fc-icon{height:40px}
 .qq-fc-rname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
 .qq-fc-rsize{font-size:12px;color:var(--qfc-text2);white-space:nowrap}
+.qq-fc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;padding:12px}
+.qq-fc-tile{min-width:0;border-radius:8px;overflow:hidden;background:var(--qfc-bg2)}
+.qq-fc-thumb{aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.qq-fc-thumb .qq-fc-cover{width:100%;height:100%;flex:none;border-radius:0;background:var(--qfc-hover)}
+.qq-fc-thumb .qq-fc-icon{width:36px;height:42px;flex:none}
+.qq-fc-tname{font-size:12px;padding:6px 8px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qq-fc-tsize{font-size:11px;color:var(--qfc-text2);padding:1px 8px 7px}
+.qq-fc-grid-mode .qq-fc-list{padding:0}
 .qq-fc-empty{padding:48px 20px;text-align:center;color:var(--qfc-text2);font-size:13px}
 .qq-fc-foot2{padding:12px 16px 16px 20px}
 .qq-fc-status{display:flex;gap:12px;font-size:12px;color:var(--qfc-text2);line-height:16px;margin-bottom:10px}
@@ -159,6 +172,7 @@
 .qq-fc-btn:hover{background:var(--qfc-hover)}
 .qq-fc-btn.primary{background:var(--qfc-brand);border-color:transparent;color:#fff}
 .qq-fc-btn.primary:hover{background:var(--qfc-brand-hover)}
+.qq-fc-grid-mode .qq-fc-modal{width:min(640px,calc(100vw - 48px))}
 .qq-fc-btn:disabled{opacity:.5;cursor:default}
 .qq-fc-spin{width:22px;height:22px;margin:0 auto 12px;border-radius:50%;border:2px solid var(--qfc-brand-soft);
   border-top-color:var(--qfc-brand);animation:qq-fc-rot .8s linear infinite}
@@ -181,6 +195,21 @@
     }
     const coverHtml = (url, name) =>
         `<div class="qq-fc-cover"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(url)}" data-fallback="${esc(name || 'x.jpg')}"></div>`;
+
+    // ---------- 跟随 QQ 主题：直接抄消息气泡的计算样式 ----------
+    // 气泡被隐藏（display:none）后 getComputedStyle 照样能取到颜色；主题切换时下次扫描会重新抄。
+    function skin(el, src, radius) {
+        if (!src) return;
+        const cs = getComputedStyle(src);
+        if (!parseRgb(cs.backgroundColor)) return;
+        const style = el.style;
+        if (style.getPropertyValue('--qfc-bg') !== cs.backgroundColor) style.setProperty('--qfc-bg', cs.backgroundColor);
+        if (style.getPropertyValue('--qfc-text') !== cs.color) style.setProperty('--qfc-text', cs.color);
+        if (radius) style.borderRadius = [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].join(' ');
+        el.classList.add('skinned');
+    }
+    // 弹窗用「别人发的消息」气泡的颜色（自己发的气泡在浅色主题是蓝底白字，不适合当弹窗底色）
+    const othersBubble = () => document.querySelector(BUBBLE_SEL + '.container--others');
 
     // ---------- 卡片 ----------
     function cardState(code) {
@@ -277,6 +306,7 @@
         for (const [anchor, e] of entries) {
             const m = anchor.isConnected && e.card.isConnected && RE.exec(anchor.textContent || '');
             if (!m || m[1] !== e.code) dropEntry(anchor, e);
+            else if (e.hidden) skin(e.card, anchor, true);
         }
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
             acceptNode: n => n.nodeValue && n.nodeValue.includes('qfile.qq.com/q/') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
@@ -294,6 +324,7 @@
             const card = makeCard(m[1], !hide);
             if (hide) anchor.dataset.qqFcHidden = '';
             anchor.after(card);
+            if (hide) skin(card, anchor, true);
             entries.set(anchor, { code: m[1], card, hidden: hide });
         }
     }
@@ -319,6 +350,7 @@
         syncTheme(document.body);
         const mask = document.createElement('div');
         mask.className = 'qq-fc-mask';
+        skin(mask, othersBubble(), false);
         mask.addEventListener('mousedown', e => { if (e.target === mask) closeModal(); });
         document.body.appendChild(mask);
         modal = { code, mask, detail: null };
@@ -346,10 +378,18 @@
             body = `<div class="qq-fc-empty">${esc(d.error)}</div>`;
             foot = `<div class="qq-fc-btns"><button class="qq-fc-btn" data-act="browse">在浏览器中打开</button></div>`;
         } else {
-            const rows = (d.files || []).map(f =>
-                `<div class="qq-fc-row" title="${esc(f.name)}">${f.url ? coverHtml(f.url, f.name) : `<div class="qq-fc-icon">${fileIcon(f.name)}</div>`}` +
-                `<div class="qq-fc-rname">${esc(f.name)}</div><div class="qq-fc-rsize">${fmtSize(f.size)}</div></div>`).join('');
-            body = rows || '<div class="qq-fc-empty">没有文件</div>';
+            // 一半以上是图片就用网格（缩略图大），否则列表（文件名看得全）
+            const files = d.files || [];
+            const grid = files.length > 0 && files.filter(f => f.url).length * 2 >= files.length;
+            const pic = f => f.url ? coverHtml(f.url, f.name) : `<div class="qq-fc-icon">${fileIcon(f.name)}</div>`;
+            mask.classList.toggle('qq-fc-grid-mode', grid);
+            body = !files.length ? '<div class="qq-fc-empty">没有文件</div>' : grid
+                ? '<div class="qq-fc-grid">' + files.map(f =>
+                    `<div class="qq-fc-tile" title="${esc(f.name)}"><div class="qq-fc-thumb">${pic(f)}</div>` +
+                    `<div class="qq-fc-tname">${esc(f.name)}</div><div class="qq-fc-tsize">${fmtSize(f.size)}</div></div>`).join('') + '</div>'
+                : files.map(f =>
+                    `<div class="qq-fc-row" title="${esc(f.name)}">${pic(f)}` +
+                    `<div class="qq-fc-rname">${esc(f.name)}</div><div class="qq-fc-rsize">${fmtSize(f.size)}</div></div>`).join('');
             let status = `<span>保存到 ${esc(d.dir || '')}</span><span></span>`, bar = '', btns;
             const busy = p && p.phase === 'downloading';
             if (busy) {
