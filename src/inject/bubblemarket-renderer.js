@@ -13,7 +13,11 @@
     const SKIP = ['--pic', '--file', '--ptt', '--video', '--audio', '--voice', '--merge', '--forward',
         '--record', 'ark-element', 'markdown-element', 'personalization-bubble', 'qq-fc-card'];
 
-    const cfg = (typeof window !== 'undefined' && window.__qqBubbleMarketConfig) || {};
+    // 脚本会被反复注入，window 上的配置每次都是新对象：用的时候现取，别把旧引用捂在闭包里。
+    function currentCfg() {
+        try { return (typeof window !== 'undefined' && window.__qqBubbleMarketConfig) || {}; } catch (e) { return {}; }
+    }
+    const cfg = currentCfg();
     const skins = Array.isArray(cfg.list) ? cfg.list : [];
     let warned = false;
     const warn = error => { if (!warned) { warned = true; try { console.log(TAG, '跳过一处异常:', error && error.message || error); } catch (e) {} } };
@@ -49,14 +53,16 @@
 
     function paint() {
         try {
+            // 每次现取：重复注入后闭包里那份 cfg 已经过期了
+            const conf = currentCfg();
             const root = document.documentElement;
-            if (cfg.skin) {
-                if (root.dataset) root.dataset.qqBubbleSkin = cfg.skin;
-                else root.setAttribute('data-qq-bubble-skin', cfg.skin);
+            if (conf.skin) {
+                if (root.dataset) root.dataset.qqBubbleSkin = conf.skin;
+                else root.setAttribute('data-qq-bubble-skin', conf.skin);
             }
             let style = document.getElementById(STYLE_ID);
             if (!style) { style = document.createElement('style'); style.id = STYLE_ID; (document.head || root).appendChild(style); }
-            if (style.textContent !== (cfg.css || '')) style.textContent = cfg.css || '';
+            if (style.textContent !== (conf.css || '')) style.textContent = conf.css || '';
             for (const el of document.querySelectorAll(SEL)) {
                 const kind = classify(el);
                 if (!kind) { try { el.removeAttribute('data-qq-skin'); } catch (e) {} continue; }
@@ -70,11 +76,17 @@
         if (timer) return;
         timer = setTimeout(() => { timer = null; try { paint(); } catch (e) { warn(e); } }, THROTTLE_MS);
     }
+    let myObserver = null;
     function watchChat() {
         try {
-            if (window.__qqBubbleMarketObserver) return;
+            if (myObserver) return;   // 本份脚本已经在盯了，别自己重开
+            // 重复注入时旧脚本的 observer 还挂在 body 上，先断开：否则两份闭包会各拿各的旧 cfg 打架
+            const old = window.__qqBubbleMarketObserver;
+            if (old) { try { old.disconnect(); } catch (e) {} }
             const obs = new MutationObserver(schedule);
-            obs.observe(document.body, { childList: true, subtree: true });
+            // class 变化也得盯：QQ 复用节点时只换 class 不增删子节点，只看 childList 会漏掉
+            obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+            myObserver = obs;
             window.__qqBubbleMarketObserver = obs;
             paint();
         } catch (e) { warn(e); }
@@ -147,11 +159,18 @@
     // 切换：先在本地把样式换掉（一定生效），再广播给其它窗口并尝试让主进程落盘。
     function applyLocal(id) {
         try {
-            const map = cfg.cssMap || {};
-            const css = map[id] || (cfg.skin === id ? cfg.css : '');
-            if (!css) return false;
-            cfg.skin = id;
-            cfg.css = css;
+            const conf = currentCfg();
+            const map = conf.cssMap || {};
+            // 空 CSS（皮肤本身没填任何样式）也是合法皮肤：只要 id 在下发名单里就允许切换，
+            // 只更新 data 属性并应用空样式，不能因为 css 为空就拒绝（以前这里直接 return false）。
+            // 名单以 cssMap 的键为准，再兜底查 list：万一某次 payload 只带了当前皮肤（见主进程 payloadFor），
+            // 面板点别的皮肤也不该被误判成“不存在的皮肤”。
+            const known = Object.prototype.hasOwnProperty.call(map, id) || conf.skin === id ||
+                (Array.isArray(conf.list) && conf.list.some(s => s && s.id === id));
+            if (!known) return false;
+            const css = map[id] || (conf.skin === id ? conf.css : '');
+            conf.skin = id;      // 写回 window 上那份，paint() 每次现取才能看到
+            conf.css = css;
             let style = document.getElementById(STYLE_ID);
             if (!style) { style = document.createElement('style'); style.id = STYLE_ID; (document.head || document.documentElement).appendChild(style); }
             style.textContent = css;
@@ -163,24 +182,46 @@
         } catch (e) { warn(e); return false; }
     }
 
+    // 协议请求要带主进程下发的令牌：自定义协议的 fetch 没有 Referer/Origin，主进程只能靠 ?t= 认来源。
+    function protocolUrl(path) {
+        const token = currentCfg().token || '';
+        return 'qqbubble://' + path + (token ? '?t=' + encodeURIComponent(token) : '');
+    }
+
+    // 落盘失败不能静默：主进程现在带 CORS 头回状态码，这里检查响应并把失败原样打出来，
+    // 日志里能直接看出是哪个皮肤、什么 HTTP 状态、主进程报了什么错，而不是只剩一句网络异常。
     async function persist(id) {
-        try { await fetch('qqbubble://apply/' + encodeURIComponent(id), { cache: 'no-store' }); }
-        catch (e) { warn(e); }
+        try {
+            const res = await fetch(protocolUrl('apply/' + encodeURIComponent(id)), { cache: 'no-store' });
+            let body = null;
+            try { body = await res.json(); } catch (e) { /* 响应体不是 JSON 也按失败处理，看下面的状态码 */ }
+            if (!res.ok || !body || body.ok !== true) {
+                console.log(TAG, '落盘失败: 皮肤=' + id + ' HTTP=' + res.status + ' ' +
+                    ((body && body.error) || res.statusText || '无响应体'));
+                return false;
+            }
+            return true;
+        } catch (e) {
+            console.log(TAG, '落盘请求失败: 皮肤=' + id + ' ' + (e && e.message || e));
+            warn(e);
+            return false;
+        }
     }
 
     function apply(id) {
         const ok = applyLocal(id);
         if (!ok) return false;
-        try { localStorage.setItem(LS_KEY, id); } catch (e) { warn(e); }
-        persist(id);
+        // localStorage 只作回显记录：状态单一真相源是主进程下发的 cfg.skin，不拿它反向驱动本地状态。
+        // 落盘成功才写回显：失败时保留主进程上次确认过的皮肤，避免本地缓存又变成一个“当前状态”。
+        persist(id).then(done => {
+            if (!done) return;
+            try { localStorage.setItem(LS_KEY, id); } catch (e) { warn(e); }
+        });
         return true;
     }
 
-    try {
-        window.addEventListener('storage', ev => {
-            if (ev && ev.key === LS_KEY && ev.newValue && ev.newValue !== cfg.skin) applyLocal(ev.newValue);
-        });
-    } catch (e) { warn(e); }
+    // 跨窗口同步走主进程 broadcast（重新下发 cfg 并注入），不再听 storage 事件：
+    // 否则别的窗口写一次 localStorage 就能把本窗口的本地状态带走，又多出一个真相源。
 
     function mountPage() {
         try {
@@ -240,8 +281,16 @@
                 if (skin.id === cfg.skin) item.dataset.on = '1';
                 const name = document.createElement('div');
                 name.className = 'qqb-name';
-                name.innerHTML = '<span>' + (skin.name || skin.id) + '</span><span class="qqb-tag">' + (skin.category || '') +
-                    '</span><span class="qqb-on">' + (skin.id === cfg.skin ? '使用中' : '') + '</span>';
+                // 名字/分类都来自 skin.json（用户自己能写），只走 textContent，绝不拼 innerHTML
+                const nameText = document.createElement('span');
+                nameText.textContent = skin.name || skin.id;
+                const tag = document.createElement('span');
+                tag.className = 'qqb-tag';
+                tag.textContent = skin.category || '';
+                const onMark = document.createElement('span');
+                onMark.className = 'qqb-on';
+                onMark.textContent = skin.id === cfg.skin ? '使用中' : '';
+                name.appendChild(nameText); name.appendChild(tag); name.appendChild(onMark);
                 const box = document.createElement('div');
                 box.className = 'qqb-demo';
                 const a = document.createElement('div'); a.className = 'qqb-b self';
@@ -253,7 +302,7 @@
                 desc.textContent = skin.description || '';
                 item.appendChild(name); item.appendChild(box); item.appendChild(desc);
                 item.addEventListener('click', () => {
-                    console.log(TAG, '点击皮肤 ' + skin.id + ' cssMap有=' + !!(cfg.cssMap && cfg.cssMap[skin.id]));
+                    console.log(TAG, '点击皮肤 ' + skin.id + ' cssMap有=' + !!(currentCfg().cssMap && currentCfg().cssMap[skin.id]));
                     if (!apply(skin.id)) return;
                     for (const n of grid.children) {
                         delete n.dataset.on;
@@ -269,15 +318,33 @@
             page.appendChild(t); page.appendChild(sub); page.appendChild(grid);
             main.appendChild(page);
 
+            // 进入面板前先快照每个子节点原来的 display，退出时逐个还原：以前统一写 '' 会把
+            // 原本该是 none 的节点错误地露出来。已有快照时别覆盖（重复点导航项会把原值冲成 none）。
+            const savedDisplays = new Map();
+            function snapshotDisplays() {
+                for (const el of main.children) {
+                    if (el === page) continue;
+                    if (!savedDisplays.has(el)) savedDisplays.set(el, el.style.display || '');
+                }
+            }
+            function restoreDisplays() {
+                // 只还原快照里有的节点：面板开着的时候 QQ 可能又插了新节点，那些节点的 display
+                // 归 QQ 自己管，统一写 '' 反而会把本该隐藏的新节点露出来（快照本身就是唯一依据）。
+                for (const [el, display] of savedDisplays) {
+                    try { el.style.display = display; } catch (e) { warn(e); }
+                }
+                savedDisplays.clear();
+            }
             const restore = () => {
                 page.style.display = 'none';
-                for (const el of main.children) if (el !== page) el.style.display = '';
+                restoreDisplays();
                 navItem.classList.remove('nav-item-active');
             };
             navItem.addEventListener('click', ev => {
                 ev.stopPropagation();
                 for (const item of nav.querySelectorAll('.nav-item')) item.classList.remove('nav-item-active');
                 navItem.classList.add('nav-item-active');
+                snapshotDisplays();
                 for (const el of main.children) if (el !== page) el.style.display = 'none';
                 page.style.display = 'block';
             });
@@ -297,13 +364,20 @@
         // 设置窗是 SPA：同一页面先落在 #/blank，用户点开设置才换路由，所以要多盯一会儿
         if (++boots < 400) setTimeout(boot, 1500);
     }
+    // 注入末尾不再读 localStorage 覆盖主进程下发的 cfg.skin：状态单一真相源是主进程的 cfg。
+    // localStorage 只做回显——把当前 cfg.skin 写回去留痕，绝不反向拿它当切换依据。
+    try { if (currentCfg().skin) localStorage.setItem(LS_KEY, currentCfg().skin); } catch (e) { /* 回显失败不影响主流程 */ }
+    // boot 全局单例：脚本会被反复注入，没守卫时每次注入都多起一条重试链、还多注册一对 hashchange/popstate。
+    // 已经启动过就只补一次 watchChat/mountPage，不再新起循环，也不再重复注册监听。
     try {
-        window.addEventListener('hashchange', () => { boots = 0; mountPage(); });
-        window.addEventListener('popstate', () => { boots = 0; mountPage(); });
+        if (window.__qqBootStarted) {
+            watchChat();
+            mountPage();
+        } else {
+            window.__qqBootStarted = true;
+            window.addEventListener('hashchange', () => { boots = 0; mountPage(); });
+            window.addEventListener('popstate', () => { boots = 0; mountPage(); });
+            boot();
+        }
     } catch (e) { warn(e); }
-    try {
-        const saved = localStorage.getItem(LS_KEY);
-        if (saved && cfg.cssMap && cfg.cssMap[saved]) applyLocal(saved);
-    } catch (e) { warn(e); }
-    try { boot(); } catch (e) { warn(e); }
 })();
