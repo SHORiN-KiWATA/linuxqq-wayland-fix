@@ -25,6 +25,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const TAG = '[qq-flashcard]';
 const KEY = '9EB18BB9ED457684';   // qfile 免登录网关的公开 HMAC-SHA1 密钥
@@ -284,11 +285,34 @@ async function downloadFiles(code, wc) {
 // ---------- 单个文件的右键操作 ----------
 const COPY_MAX = 50 << 20;
 
+// 放到系统剪贴板。QQ 主进程里 Electron 的 clipboard 写进去的内容实测只有 QQ 自己粘贴得到，
+// 别的程序看不到，所以有 wl-copy（wl-clipboard）就交给它直接放到 Wayland 剪贴板上；
+// 没有或失败才退回 Electron 的 clipboard。
+function wlCopy(data, mime) {
+    if (!process.env.WAYLAND_DISPLAY) return Promise.resolve(false);
+    return new Promise(resolve => {
+        const env = { ...process.env };
+        delete env.LD_PRELOAD;
+        let child;
+        try {
+            child = spawn('wl-copy', ['--type', mime], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+        } catch { return resolve(false); }
+        child.once('error', () => resolve(false));
+        child.once('exit', code => resolve(code === 0));   // wl-copy 自己转到后台提供数据，前台进程很快退出
+        child.stdin.on('error', () => {});
+        child.stdin.end(data);
+    });
+}
+
+async function copyText(text) {
+    if (!await wlCopy(Buffer.from(text), 'text/plain;charset=utf-8')) clipboard.writeText(text);
+}
+
 async function fileAction(wc, a) {
     const toast = msg => { if (!wc.isDestroyed()) wc.executeJavaScript(`window.__qqFlashcardToast && window.__qqFlashcardToast(${JSON.stringify(msg)})`).catch(() => {}); };
     try {
         if (a.op === 'copylink') {
-            clipboard.writeText(`https://qfile.qq.com/q/${a.code}`);
+            await copyText(`https://qfile.qq.com/q/${a.code}`);
             return toast('已复制闪传链接');
         }
         const { files } = await getDetail(a.code);
@@ -302,7 +326,10 @@ async function fileAction(wc, a) {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const img = nativeImage.createFromBuffer(Buffer.from(await res.arrayBuffer()));
             if (img.isEmpty()) throw new Error('这种图片格式不能复制，请用「另存为」');
-            clipboard.writeImage(img);
+            if (!await wlCopy(img.toPNG(), 'image/png')) {
+                clipboard.writeImage(img);
+                return toast('已复制图片（只能在 QQ 里粘贴，装上 wl-clipboard 才能粘贴到其它程序）');
+            }
             return toast('已复制图片');
         }
         if (a.op === 'saveas') {
