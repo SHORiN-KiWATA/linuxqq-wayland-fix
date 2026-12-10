@@ -81,6 +81,8 @@
 
   <img width="362" height="347" alt="图片" src="https://github.com/user-attachments/assets/3f3a55d5-1162-44d3-a1aa-1d46d7a45dfc" />
 
+  可以用 `QQ_FILE_THUMB_DISABLE=1` 关闭。
+
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
 ## 注意事项和兼容性

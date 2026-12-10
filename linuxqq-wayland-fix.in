@@ -27,6 +27,7 @@
 #   QQ_BORDER_FIX_DISABLE=1   关闭窗口修补（共享边框隐藏、截图覆盖层标题与全屏、视频转系统播放器；排查问题用）
 #   QQ_PTT_FIX_DISABLE=1      关闭语音消息播放（QQ 里的语音照旧显示「暂不支持该功能」）
 #   QQ_FLASHCARD_DISABLE=1    关闭闪传卡片（闪传照旧显示成一段 qfile.qq.com 链接）
+#   QQ_FILE_THUMB_DISABLE=1   关闭图片文件预览（没下载的图片文件照旧只显示图标）
 #   QQ_WAYLAND_FIX_VIDEO_PLAYER  QQ 播不了的视频（HEVC/H.265、10bit H.264、mkv 等，原本黑屏）交给谁：
 #                             auto（默认，有默认视频播放器就交给它）| system | qq（不转，保持黑屏）
 
@@ -470,7 +471,13 @@ flashcard_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
-inject_enabled() { ptt_enabled || flashcard_enabled; }
+# 图片文件预览：也走 inject/main.cjs。
+filethumb_enabled() {
+    [[ -z "${QQ_FILE_THUMB_DISABLE:-}" || "${QQ_FILE_THUMB_DISABLE}" == 0 ]] &&
+        [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
+}
+
+inject_enabled() { ptt_enabled || flashcard_enabled || filethumb_enabled; }
 
 clipboard_state() {
     if clipboard_auto_disabled; then
@@ -701,6 +708,11 @@ doctor() {
         note "闪传卡片: 已由 QQ_FLASHCARD_DISABLE 关闭"
     else
         note "闪传卡片: 缺少 $INJECT_LIB 或 $INJECT_ENTRY，未启用"
+    fi
+    if filethumb_enabled; then
+        pass "图片文件预览: 已启用"
+    elif [[ -n "${QQ_FILE_THUMB_DISABLE:-}" && "${QQ_FILE_THUMB_DISABLE}" != 0 ]]; then
+        note "图片文件预览: 已由 QQ_FILE_THUMB_DISABLE 关闭"
     fi
     case "$(video_player_mode)" in
         system)

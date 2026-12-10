@@ -21,4 +21,10 @@ try {
     console.error('[qq-inject] 闪传卡片修复加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./filethumb.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
+}
+
 require(original);
