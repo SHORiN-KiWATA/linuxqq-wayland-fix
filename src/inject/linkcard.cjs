@@ -283,6 +283,10 @@ function install() {
         console.log(TAG, '读取渲染脚本失败:', error && error.message || error);
         return;
     }
+    const keepNative = !!(process.env.QQ_LINKCARD_KEEP_NATIVE && process.env.QQ_LINKCARD_KEEP_NATIVE !== '0');
+    const verbose = !!(process.env.QQ_LINKCARD_VERBOSE && process.env.QQ_LINKCARD_VERBOSE !== '0');
+    const injectScript = 'window.__qqLinkCardConfig=' + JSON.stringify({ keepNative, verbose }).replace(/</g, '\\u003c') + ';\n' + renderer;
+
     app.on('web-contents-created', (_event, wc) => {
         wc.on('console-message', (...args) => {
             const ev = args[0];
@@ -310,11 +314,11 @@ function install() {
         wc.on('dom-ready', () => {
             try {
                 if (!wc.isDestroyed() && wc.getURL().startsWith('app://./renderer/index.html'))
-                    wc.executeJavaScript(renderer).catch(error => console.log(TAG, '注入失败:', error && error.message || error));
+                    wc.executeJavaScript(injectScript).catch(error => console.log(TAG, '注入失败:', error && error.message || error));
             } catch (error) { console.log(TAG, '注入失败:', error && error.message || error); }
         });
     });
-    console.log(TAG, '链接卡片已加载');
+    console.log(TAG, '链接卡片已加载' + (keepNative ? '（保留 QQ 自带预览）' : '（已隐藏 QQ 自带预览）'));
 }
 
 module.exports = { install };

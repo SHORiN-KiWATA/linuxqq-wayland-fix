@@ -10,6 +10,7 @@
     const SKIP = ['--pic', '--file', '--ptt', '--video', '--audio', '--voice', 'ark-element', 'markdown-element',
         'personalization-bubble', 'qq-fc-card'];
     const done = new WeakSet();
+    const cfg = (typeof window !== 'undefined' && window.__qqLinkCardConfig) || {};
     let warned = false;
     const warn = e => { if (!warned) { warned = true; try { console.log(TAG, '异常:', e && e.message || e); } catch (x) {} } };
 
@@ -29,6 +30,18 @@
 .qq-lc__title{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .qq-lc__desc{font-size:12px;opacity:.66;line-height:1.4;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .qq-lc__site{font-size:11px;opacity:.5;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 关掉 QQ 自带的链接预览（只隐藏卡片本体，不动正文链接）；想保留就设 QQ_LINKCARD_KEEP_NATIVE=1 */
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="link-card"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="linkCard"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="link-preview"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="linkPreview"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="webcard"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="web-card"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="url-card"]:not([data-qq-linkcard]),
+html[data-qq-linkcard-native="off"] .msg-content-container [class*="urlCard"]:not([data-qq-linkcard]){display:none!important}
+/* 真正的原生链接预览：text-element 里的 .link-info（.link-info__area 是内层框） */
+html[data-qq-linkcard-native="off"] .msg-content-container .link-info,
+html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{display:none!important}
 `;
         (document.head || document.documentElement).appendChild(st);
     }
@@ -118,6 +131,54 @@
                 // QQ 自己偶尔会渲染链接预览，已经有的话就别重复堆一张
                 if (el.querySelector('[class*="link-card"], [class*="linkCard"], [class*="link-preview"], .ark-element')) continue;
                 if (skipped(el)) continue;
+                if (cfg.verbose && !window.__qqLcLast) {
+                    window.__qqLcLast = 1;
+                    setTimeout(() => {
+                        try {
+                            const all = [...document.querySelectorAll('.msg-content-container')];
+                            const tail = all.slice(-2);
+                            tail.forEach((el, i) => {
+                                const lines = [];
+                                const walk = (n, d) => {
+                                    if (!n || d > 4 || lines.length > 60) return;
+                                    const c = cls(n);
+                                    lines.push('  '.repeat(d) + n.tagName.toLowerCase() + (c ? '.' + c.slice(0, 80) : ''));
+                                    for (const k of n.children) walk(k, d + 1);
+                                };
+                                walk(el, 0);
+                                console.log(TAG, '末尾消息' + i + '\n' + lines.join('\n'));
+                            });
+                        } catch (e) { warn(e); }
+                    }, 3000);
+                }
+                if (cfg.verbose && !window.__qqLcArks) {
+                    window.__qqLcArks = 1;
+                    setTimeout(() => {
+                        try {
+                            const attr = document.documentElement.getAttribute('data-qq-linkcard-native');
+                            const list = [...document.querySelectorAll('.ark-msg-content-container, .ark-item-container')];
+                            console.log(TAG, '诊断 attr=' + attr + ' ark数=' + list.length);
+                            for (const n of list.slice(0, 3)) {
+                                const cs = getComputedStyle(n);
+                                console.log(TAG, 'ark ' + String(n.className).slice(0, 60) + ' display=' + cs.display + ' parent=' + String(n.parentElement && n.parentElement.className).slice(0, 40));
+                            }
+                        } catch (e) { warn(e); }
+                    }, 3000);
+                }
+                if (cfg.verbose && window.__qqLcDumped !== el) {
+                    window.__qqLcDumped = el;
+                    try {
+                        const lines = [];
+                        const walk = (n, d) => {
+                            if (!n || d > 3 || lines.length > 40) return;
+                            const c = cls(n);
+                            lines.push('  '.repeat(d) + n.tagName.toLowerCase() + (c ? '.' + c.slice(0, 70) : ''));
+                            for (const k of n.children) walk(k, d + 1);
+                        };
+                        walk(el, 0);
+                        console.log(TAG, '气泡结构\n' + lines.join('\n'));
+                    } catch (e) { warn(e); }
+                }
                 const textEl = el.querySelector('.text-element');
                 if (!textEl) continue;
                 const text = textOf(textEl);
@@ -147,6 +208,17 @@
     }
 
     try {
+        document.documentElement.setAttribute('data-qq-linkcard-native', cfg.keepNative ? 'on' : 'off');
+        if (cfg.verbose) {
+            const seen = new Set();
+            for (const bubble of document.querySelectorAll(SEL)) {
+                for (const el of bubble.querySelectorAll('[class]')) {
+                    const c = cls(el);
+                    if (!c || seen.has(c)) continue;
+                    if (/link|card|preview|webcard/i.test(c)) { seen.add(c); console.log(TAG, '候选类名 ' + c.slice(0, 80)); }
+                }
+            }
+        }
         if (!window.__qqLinkCardObserver) {
             const obs = new MutationObserver(schedule);
             obs.observe(document.body, { childList: true, subtree: true });
