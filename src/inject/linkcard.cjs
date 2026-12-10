@@ -266,8 +266,8 @@ function register() {
 }
 
 function install() {
-    if (process.env.QQ_LINKCARD_DISABLE && process.env.QQ_LINKCARD_DISABLE !== '0') {
-        console.log(TAG, '已由 QQ_LINKCARD_DISABLE 关闭');
+    if (process.env.QQ_LINKCARD_ENABLE !== '1') {
+        console.log(TAG, '默认关闭，QQ_LINKCARD_ENABLE=1 开启');
         return;
     }
     try {
@@ -300,7 +300,7 @@ function install() {
     } catch (error) { console.log(TAG, '注册 ipc 失败:', error && error.message || error); }
 
     app.whenReady().then(register).catch(() => {});
-    if (!(process.env.QQ_LINKCARD_NO_PREFETCH && process.env.QQ_LINKCARD_NO_PREFETCH !== '0')) {
+    if (process.env.QQ_LINKCARD_PREFETCH && process.env.QQ_LINKCARD_PREFETCH !== '0') {
         app.whenReady().then(() => setTimeout(() => { warmup().catch(() => {}); }, 8000)).catch(() => {});
     }
 
@@ -309,7 +309,7 @@ function install() {
         console.log(TAG, '读取渲染脚本失败:', error && error.message || error);
         return;
     }
-    const keepNative = !!(process.env.QQ_LINKCARD_KEEP_NATIVE && process.env.QQ_LINKCARD_KEEP_NATIVE !== '0');
+    const keepNative = process.env.QQ_LINKCARD_HIDE_NATIVE !== '1';
     const verbose = !!(process.env.QQ_LINKCARD_VERBOSE && process.env.QQ_LINKCARD_VERBOSE !== '0');
     const injectScript = 'window.__qqLinkCardConfig=' + JSON.stringify({ keepNative, verbose }).replace(/</g, '\\u003c') + ';\n' + renderer;
 

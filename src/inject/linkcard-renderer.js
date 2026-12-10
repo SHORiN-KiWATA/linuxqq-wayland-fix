@@ -31,7 +31,7 @@
 .qq-lc__title{font-size:13px;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .qq-lc__desc{font-size:12px;opacity:.66;line-height:1.4;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .qq-lc__site{font-size:11px;opacity:.5;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 关掉 QQ 自带的链接预览（只隐藏卡片本体，不动正文链接）；想保留就设 QQ_LINKCARD_KEEP_NATIVE=1 */
+/* 默认保留 QQ 自带的链接预览；设置 QQ_LINKCARD_HIDE_NATIVE=1 才隐藏原生卡片本体（只隐藏 .link-info，不动正文链接） */
 html[data-qq-linkcard-native="off"] .msg-content-container [class*="link-card"]:not([data-qq-linkcard]),
 html[data-qq-linkcard-native="off"] .msg-content-container [class*="linkCard"]:not([data-qq-linkcard]),
 html[data-qq-linkcard-native="off"] .msg-content-container [class*="link-preview"]:not([data-qq-linkcard]),
