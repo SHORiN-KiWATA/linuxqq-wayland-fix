@@ -28,6 +28,12 @@ try {
 }
 
 try {
+    require('./linkcard.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 链接卡片加载失败:', error && error.stack || error);
+}
+
+try {
     require('./bubblemarket.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 气泡商城加载失败:', error && error.stack || error);
