@@ -15,16 +15,23 @@
     if (window.__qqfixPaging) return;
 
     const SELECTED = 'qqfix-paging-selected';
+    const FADE = 'qqfix-paging-fade';
     const ACTIVE = 'qqfix-menu-active';
+    const FADE_DELAY = 10000;   // 选中后 10 秒没操作就开始淡出
+    const FADE_TIME = 800;      // 淡出动画时长
 
     const style = document.createElement('style');
     style.textContent = `
-        .${SELECTED} { outline: 2px solid #4f8cff !important; outline-offset: -2px; border-radius: 8px; }
+        .${SELECTED} { outline: 2px solid #4f8cff !important; outline-offset: -2px; border-radius: 8px;
+            transition: outline-color ${FADE_TIME}ms ease; }
+        .${SELECTED}.${FADE} { outline-color: transparent !important; }
         .${ACTIVE} { background: rgba(79, 140, 255, .28) !important; }
     `;
     (document.head || document.documentElement).appendChild(style);
 
     let selected = null;      // 当前选中的 .ml-item
+    let fadeTimer = 0;
+    let removeTimer = 0;
     let menu = null;          // 我们打开的右键菜单
     let menuItems = [];
     let menuIndex = -1;
@@ -61,14 +68,39 @@
         return out;
     }
 
+    // 每次选中/操作都重新计时；超时后蓝环淡出，最后清掉选中状态。
+    function scheduleFade() {
+        clearTimeout(fadeTimer);
+        clearTimeout(removeTimer);
+        if (!selected) return;
+        selected.classList.remove(FADE);
+        fadeTimer = setTimeout(() => {
+            const el = selected;
+            if (!el || !document.contains(el)) {
+                selected = null;
+                return;
+            }
+            el.classList.add(FADE);
+            removeTimer = setTimeout(() => {
+                if (!el.classList.contains(FADE)) return;
+                el.classList.remove(SELECTED, FADE);
+                if (selected === el) selected = null;
+            }, FADE_TIME);
+        }, FADE_DELAY);
+    }
+
     function select(el) {
-        if (el === selected) return;
-        if (selected) selected.classList.remove(SELECTED);
+        if (el === selected) {
+            scheduleFade();
+            return;
+        }
+        if (selected) selected.classList.remove(SELECTED, FADE);
         selected = el;
         if (selected) {
             selected.classList.add(SELECTED);
             selected.scrollIntoView({ block: 'nearest' });
         }
+        scheduleFade();
     }
 
     // dir = -1 向上（更早），1 向下（更新）。到列表边缘时滚一屏再重新锚定。
@@ -162,6 +194,7 @@
     // 在选中消息的气泡上派发右键，弹出 QQ 自己的消息菜单。
     function openContextMenu() {
         if (!selected || !document.contains(selected)) return false;
+        scheduleFade();   // 打开菜单也算一次操作，重新计时
         const target = selected.querySelector('.msg-content-container') ||
             selected.querySelector('.message-content') || selected;
         const r = target.getBoundingClientRect();
