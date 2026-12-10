@@ -1,0 +1,30 @@
+{
+  "id": "nailong-photo",
+  "name": "奶龙贴图",
+  "nameEn": "NaiLong Photo",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "把本地图片铺成气泡底（奶龙示例），图片放在皮肤目录里，用 image 字段引用。",
+  "descriptionEn": "Bubble background from a local image bundled next to skin.json.",
+  "category": "playful",
+  "self": {
+    "image": "bubble.webp",
+    "imageFit": "cover",
+    "color": "#2b2200",
+    "radius": "16px",
+    "border": "2px solid #f7c948",
+    "shadow": "0 2px 10px rgba(247,201,72,.4)",
+    "emoji": "🐉",
+    "emojiAt": "top-right",
+    "emojiAnim": "bounce"
+  },
+  "other": {
+    "background": "linear-gradient(180deg,#fff6dc,#ffe9b0)",
+    "color": "#3a2f00",
+    "radius": "16px",
+    "border": "1px solid #f0d78a",
+    "emoji": "🐉",
+    "emojiAt": "top-left",
+    "emojiAnim": "float"
+  }
+}

@@ -30,7 +30,7 @@ const statePath = path.join(stateDir, 'bubble.state.json');
 
 // skin.json 只认这些字段，别的一律忽略：避免别人塞奇怪的 CSS 进来。
 const SIDE_KEYS = ['background', 'color', 'radius', 'border', 'shadow', 'padding'];
-const SIDE_EXTRA = ['emoji', 'emojiAt', 'anim', 'emojiAnim'];
+const SIDE_EXTRA = ['emoji', 'emojiAt', 'anim', 'emojiAnim', 'image', 'imageFit', 'slice', 'borderWidth', 'repeat'];
 const ANIMS = ['wobble', 'float', 'pulse', 'sweep', 'bounce'];
 
 function readJson(file) {
@@ -73,7 +73,7 @@ function scanDir(dir) {
     for (const name of names) {
         const file = path.join(dir, name, 'skin.json');
         const skin = normalizeSkin(readJson(file));
-        if (skin) out.push(skin);
+        if (skin) { skin._dir = path.join(dir, name); out.push(skin); }
     }
     return out;
 }
@@ -133,6 +133,22 @@ const AT_POS = {
     'bottom-right': 'right:6px;bottom:-10px',
 };
 
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+const MAX_IMAGE_BYTES = 256 * 1024;
+
+// 把皮肤目录里的图片读成 dataURL；读不到/超限就当没有，静默退回纯色。
+function imageDataUrl(skin, side) {
+    try {
+        if (!side || !side.image || !skin._dir) return '';
+        const file = path.join(skin._dir, side.image);
+        const stat = fs.statSync(file);
+        if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES) return '';
+        const ext = (side.image.split('.').pop() || '').toLowerCase();
+        const mime = MIME[ext] || 'image/png';
+        return 'data:' + mime + ';base64,' + fs.readFileSync(file).toString('base64');
+    } catch (error) { return ''; }
+}
+
 function compileCss(skin) {
     const scope = 'html[data-qq-bubble-skin="' + skin.id + '"] ';
     const out = [];
@@ -140,6 +156,24 @@ function compileCss(skin) {
     for (const kind of ['self', 'other']) {
         const side = skin[kind] || {};
         const d = decls(side);
+        const img = imageDataUrl(skin, side);
+        if (img && side.slice) {
+            // 九宫格：border 区域画图片的四周，中间用 fill 铺平，气泡被文字撑长时边角不会被拉花。
+            const bw = side.borderWidth || 12;
+            const rep = side.repeat || 'stretch';
+            d.push('border-style:solid!important');
+            d.push('border-color:transparent!important');
+            d.push('border-width:' + bw + 'px!important');
+            d.push('border-image:url("' + img + '") ' + side.slice + ' fill / ' + bw + 'px ' + rep + '!important');
+            d.push('background-clip:border-box!important');
+            d.push('background-origin:border-box!important');
+        } else if (img) {
+            const fit = side.imageFit === 'stretch' ? '100% 100%' : (side.imageFit || 'cover');
+            d.push('background-image:url("' + img + '")');
+            d.push('background-size:' + fit);
+            d.push('background-position:center');
+            d.push('background-repeat:no-repeat');
+        }
         if (!d.length && !side.emoji) continue;
         if (side.anim) { d.push('animation:qqb-' + side.anim + ' 3.2s ease-in-out infinite'); needKeyframes = true; }
         if (d.length) out.push(scope + SEL + '[data-qq-skin="' + kind + '"]{' + d.join(';') + '}');

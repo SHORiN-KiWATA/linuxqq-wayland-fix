@@ -1,0 +1,27 @@
+{
+  "id": "nailong-9patch",
+  "name": "奶龙九宫格",
+  "nameEn": "NaiLong 9-patch",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "图片九宫格气泡：圆角和小爪印固定在四角，中间随文字拉伸，不会被拉花。",
+  "descriptionEn": "9-patch image bubble: corners keep their shape while the middle stretches.",
+  "category": "playful",
+  "self": {
+    "image": "bubble.png",
+    "slice": 24,
+    "borderWidth": 24,
+    "repeat": "stretch",
+    "color": "#3a2a00",
+    "emoji": "🐉",
+    "emojiAt": "bottom-right",
+    "emojiAnim": "bounce"
+  },
+  "other": {
+    "image": "bubble.png",
+    "slice": 24,
+    "borderWidth": 24,
+    "repeat": "stretch",
+    "color": "#3a2a00"
+  }
+}

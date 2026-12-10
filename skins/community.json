@@ -128,5 +128,31 @@
     "category": "playful",
     "path": "skins/pixel-dragon",
     "status": "unverified"
+  },
+  {
+    "id": "nailong-photo",
+    "name": "奶龙贴图",
+    "nameEn": "NaiLong Photo",
+    "author": "linuxqq-wayland-fix",
+    "description": "把本地图片铺成气泡底（奶龙示例），图片放在皮肤目录里，用 image 字段引用。",
+    "descriptionEn": "Bubble background from a local image bundled next to skin.json.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "playful",
+    "version": "1.0.0",
+    "path": "skins/nailong-photo",
+    "status": "verified"
+  },
+  {
+    "id": "nailong-9patch",
+    "name": "奶龙九宫格",
+    "nameEn": "NaiLong 9-patch",
+    "author": "linuxqq-wayland-fix",
+    "description": "图片九宫格气泡：圆角和小爪印固定在四角，中间随文字拉伸，不会被拉花。",
+    "descriptionEn": "9-patch image bubble: corners keep their shape while the middle stretches.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "playful",
+    "version": "1.0.0",
+    "path": "skins/nailong-9patch",
+    "status": "verified"
   }
 ]
