@@ -29,6 +29,87 @@ const cacheFile = path.join(cacheDir, 'linkcards.json');
 let cache = {};
 try { cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) || {}; } catch (error) { cache = {}; }
 
+// 站点图标单独一份缓存：按 host 存 dataURL，预热的站点离线/秒开也能有 logo。
+const iconFile = path.join(cacheDir, 'linkcards-icons.json');
+const ICON_TTL = 30 * 24 * 3600 * 1000;
+let icons = {};
+try { icons = JSON.parse(fs.readFileSync(iconFile, 'utf8')) || {}; } catch (error) { icons = {}; }
+function saveIcons() {
+    try { fs.mkdirSync(cacheDir, { recursive: true }); fs.writeFileSync(iconFile, JSON.stringify(icons)); } catch (error) {}
+}
+
+// 常见站点：直接给 favicon 地址，省一次页面请求。
+// 想加自己的站点：写 ~/.config/linuxqq-wayland-fix/linklogos.json，形如 {"example.com":"https://example.com/favicon.ico"}
+const COMMON_SITES = {
+    'github.com': 'https://github.com/favicon.ico',
+    'gist.github.com': 'https://github.com/favicon.ico',
+    'raw.githubusercontent.com': 'https://github.com/favicon.ico',
+    'bilibili.com': 'https://www.bilibili.com/favicon.ico',
+    'www.bilibili.com': 'https://www.bilibili.com/favicon.ico',
+    'zhihu.com': 'https://static.zhihu.com/heifetz/favicon.ico',
+    'www.zhihu.com': 'https://static.zhihu.com/heifetz/favicon.ico',
+    'youtube.com': 'https://www.youtube.com/favicon.ico',
+    'www.youtube.com': 'https://www.youtube.com/favicon.ico',
+    'x.com': 'https://abs.twimg.com/favicons/twitter.3.ico',
+    'twitter.com': 'https://abs.twimg.com/favicons/twitter.3.ico',
+    'weibo.com': 'https://weibo.com/favicon.ico',
+    'qq.com': 'https://qq.com/favicon.ico',
+    'baidu.com': 'https://www.baidu.com/favicon.ico',
+    'juejin.cn': 'https://juejin.cn/favicon.ico',
+    'csdn.net': 'https://www.csdn.net/favicon.ico',
+    'npmjs.com': 'https://static-production.npmjs.com/1996fcfdf7ca81ea795f4e4af4f75e7a.png',
+    'stackoverflow.com': 'https://cdn.sstatic.net/Sites/stackoverflow/Img/favicon.ico',
+    'archlinux.org': 'https://archlinux.org/static/favicon.ico',
+    'openai.com': 'https://openai.com/favicon.ico',
+    'deepseek.com': 'https://www.deepseek.com/favicon.ico',
+    'chat.deepseek.com': 'https://chat.deepseek.com/favicon.ico',
+};
+
+function userSites() {
+    try {
+        const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'linuxqq-wayland-fix', 'linklogos.json');
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const out = {};
+        for (const [host, url] of Object.entries(raw || {}))
+            if (typeof url === 'string' && /^https?:\/\//i.test(url)) out[String(host).toLowerCase()] = url;
+        return out;
+    } catch (error) { return {}; }
+}
+
+function allSites() { return Object.assign({}, COMMON_SITES, userSites()); }
+
+function iconOf(host) { return icons[host] || ''; }
+function rememberIcon(host, dataUrl) {
+    if (!host || !dataUrl) return;
+    icons[host] = { at: Date.now(), dataUrl };
+    saveIcons();
+}
+
+async function fetchIconAsDataUrl(url) {
+    await assertPublic(url);
+    const res = await fetchText(url);
+    if (!res.body.length || res.body.length > MAX_ICON) throw new Error('图标过大或为空');
+    const type = /^image\//i.test(res.type || '') ? res.type.split(';')[0] : 'image/png';
+    return 'data:' + type + ';base64,' + res.body.toString('base64');
+}
+
+// 后台预热：串行慢慢跑，别和聊天抢带宽
+async function warmup() {
+    const sites = allSites();
+    const hosts = Object.keys(sites);
+    for (const host of hosts) {
+        const hit = icons[host];
+        if (hit && Date.now() - hit.at < ICON_TTL) continue;
+        try {
+            rememberIcon(host, await fetchIconAsDataUrl(sites[host]));
+            console.log(TAG, '预热图标 ok ' + host);
+        } catch (error) {
+            console.log(TAG, '预热图标失败 ' + host + ' : ' + (error && error.message || error));
+        }
+        await new Promise(r => setTimeout(r, 500));
+    }
+}
+
 function saveCache() {
     try {
         fs.mkdirSync(cacheDir, { recursive: true });
@@ -129,13 +210,15 @@ async function meta(target) {
     const m = parseMeta(html);
     const base = new URL(res.url);
     const icon = m.icon ? new URL(m.icon, base).toString() : (base.origin + '/favicon.ico');
-    let iconData = '';
-    try {
-        await assertPublic(icon);
-        const ic = await fetchText(icon);
-        if (ic.body.length && ic.body.length <= MAX_ICON && /^image\//i.test(ic.type || 'image/png'))
-            iconData = 'data:' + (ic.type || 'image/png').split(';')[0] + ';base64,' + ic.body.toString('base64');
-    } catch (error) { /* 图标拿不到就算了，前端有兜底 */ }
+    const hostKey = base.hostname;
+    let iconData = iconOf(hostKey);
+    if (!iconData) {
+        const guess = allSites()[hostKey];
+        try {
+            iconData = await fetchIconAsDataUrl(guess || icon);
+            rememberIcon(hostKey, iconData);
+        } catch (error) { /* 图标拿不到就算了，前端有兜底 */ }
+    }
     const data = {
         url,
         title: m.title || base.hostname,
@@ -191,6 +274,9 @@ function install() {
         protocol.registerSchemesAsPrivileged([{ scheme: 'qqlink', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
     } catch (error) { console.log(TAG, '注册 scheme 失败:', error && error.message || error); }
     app.whenReady().then(register).catch(() => {});
+    if (!(process.env.QQ_LINKCARD_NO_PREFETCH && process.env.QQ_LINKCARD_NO_PREFETCH !== '0')) {
+        app.whenReady().then(() => setTimeout(() => { warmup().catch(() => {}); }, 8000)).catch(() => {});
+    }
 
     let renderer = '';
     try { renderer = fs.readFileSync(path.join(__dirname, 'linkcard-renderer.js'), 'utf8'); } catch (error) {
