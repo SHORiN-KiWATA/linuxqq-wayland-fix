@@ -17,7 +17,7 @@
     const SKIP_SEL = '.recent-contact-item,.recent-contact,.viewport-list,.list-toggler,.two-col-layout__aside,' +
         '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask';
     const BUBBLE_SEL = '.msg-content-container';
-    const HIDE_IF_REST_UNDER = 80;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
+    const HIDE_IF_REST_UNDER = 40;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
 
     const q = { meta: new Set(), open: [], download: [], reveal: [] };
     const metas = new Map();       // code -> meta
@@ -102,7 +102,7 @@
 .qq-fc-svg{display:block;width:100%;height:100%}
 .qq-fc-bolt{width:12px;height:12px;flex:0 0 auto}
 
-.qq-fc-card{box-sizing:border-box;width:280px;max-width:100%;border-radius:10px;background:var(--qfc-bg);
+.qq-fc-card{box-sizing:border-box;width:280px;max-width:100%;flex:0 0 auto;border-radius:10px;background:var(--qfc-bg);
   box-shadow:var(--qfc-shadow);cursor:pointer;user-select:none;overflow:hidden;position:relative;
   font-size:14px;color:var(--qfc-text);transition:background-color .12s;text-align:left}
 .qq-fc-card:hover{background:var(--qfc-hover)}
@@ -250,8 +250,11 @@
         const host = textNode.parentElement;
         const bubble = host.closest(BUBBLE_SEL);
         if (bubble) {
-            const rest = (bubble.textContent || '').replace(/https?:\/\/qfile\.qq\.com\/q\/[A-Za-z0-9_-]+\S*/g, '').trim();
-            return { anchor: bubble, hide: rest.length < HIDE_IF_REST_UNDER };
+            // QQ 下发的闪传消息是固定话术：「[ 对方通过QQ闪传发送文件给你，请打开链接查看：<链接>
+            // 更新QQ立享免费极速下载，升级链接：<链接>（Linux、鸿蒙暂不支持）]」，整条换成卡片
+            const text = bubble.textContent || '';
+            const rest = text.replace(/https?:\/\/\S+/g, '').trim();
+            return { anchor: bubble, hide: /QQ闪传/.test(rest) || rest.length < HIDE_IF_REST_UNDER };
         }
         let anchor = host;
         for (let i = 0; i < 6 && anchor.parentElement; i++) {
