@@ -28,7 +28,15 @@ try {
 }
 
 try {
-    require('./bubbleskin.cjs').install();
+    require('./bubblemarket.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 气泡商城加载失败:', error && error.stack || error);
+}
+
+try {
+    // 气泡商城已经接管气泡皮肤；旧的 bubbleskin 只在没有商城时兜底
+    if (!require('node:fs').existsSync(require('node:path').join(__dirname, 'bubblemarket.cjs')))
+        require('./bubbleskin.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 聊天气泡皮肤加载失败:', error && error.stack || error);
 }

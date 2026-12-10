@@ -1,0 +1,20 @@
+{
+  "id": "aurora",
+  "name": "极光",
+  "nameEn": "Aurora",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "紫蓝渐变自己侧，深灰半透明对方侧。",
+  "descriptionEn": "Purple-blue gradient for self, translucent dark gray for others.",
+  "category": "dark",
+  "self": {
+    "background": "linear-gradient(135deg,#7b5cff 0%,#4059ff 55%,#2f9bff 100%)",
+    "color": "#ffffff",
+    "shadow": "0 2px 10px rgba(88,101,242,.35),inset 0 0 0 1px rgba(255,255,255,.18)"
+  },
+  "other": {
+    "background": "rgba(56,60,68,.92)",
+    "color": "#f4f6fa",
+    "shadow": "inset 0 0 0 1px rgba(255,255,255,.16)"
+  }
+}

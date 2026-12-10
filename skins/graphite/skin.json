@@ -1,0 +1,26 @@
+{
+  "id": "graphite",
+  "name": "石墨极简",
+  "nameEn": "Graphite Minimal",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "石墨黑自己侧，浅灰对方侧，克制无装饰。",
+  "descriptionEn": "Graphite black for self, light gray for others; restrained and minimal.",
+  "category": "minimal",
+  "self": {
+    "background": "#26292f",
+    "color": "#f5f5f7",
+    "radius": "10px",
+    "border": "1px solid rgba(255,255,255,.14)",
+    "shadow": "0 2px 6px rgba(15,17,21,.35)",
+    "padding": "7px 11px"
+  },
+  "other": {
+    "background": "#eef0f3",
+    "color": "#23262d",
+    "radius": "10px",
+    "border": "1px solid rgba(35,38,45,.12)",
+    "shadow": "0 1px 3px rgba(35,38,45,.1)",
+    "padding": "7px 11px"
+  }
+}

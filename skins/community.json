@@ -1,0 +1,80 @@
+[
+  {
+    "id": "aurora",
+    "name": "极光",
+    "nameEn": "Aurora",
+    "author": "linuxqq-wayland-fix",
+    "description": "紫蓝渐变自己侧，深灰半透明对方侧。",
+    "descriptionEn": "Purple-blue gradient for self, translucent dark gray for others.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "dark",
+    "version": "1.0.0",
+    "path": "skins/aurora",
+    "status": "verified"
+  },
+  {
+    "id": "paper",
+    "name": "纸感",
+    "nameEn": "Paper",
+    "author": "linuxqq-wayland-fix",
+    "description": "米白纸感自己侧，浅灰对方侧，深浅主题下对比都稳。",
+    "descriptionEn": "Warm paper tones for self, light gray for others; readable in both themes.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "light",
+    "version": "1.0.0",
+    "path": "skins/paper",
+    "status": "verified"
+  },
+  {
+    "id": "neon",
+    "name": "霓虹夜行",
+    "nameEn": "Neon Nights",
+    "author": "linuxqq-wayland-fix",
+    "description": "深青荧光描边自己侧，暗紫对方侧，自带小光点装饰。",
+    "descriptionEn": "Glowing cyan self bubble, dark purple others, with a small light-dot doodle.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "dark",
+    "version": "1.0.0",
+    "path": "skins/neon",
+    "status": "verified"
+  },
+  {
+    "id": "mint",
+    "name": "薄荷冰沙",
+    "nameEn": "Mint Fizz",
+    "author": "linuxqq-wayland-fix",
+    "description": "清爽薄荷绿自己侧，浅薄荷对方侧。",
+    "descriptionEn": "Fresh mint green for self, pale mint for others.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "light",
+    "version": "1.0.0",
+    "path": "skins/mint",
+    "status": "verified"
+  },
+  {
+    "id": "sakura",
+    "name": "樱花粉",
+    "nameEn": "Sakura",
+    "author": "linuxqq-wayland-fix",
+    "description": "粉色渐变自己侧，浅粉对方侧，右上角带小花装饰。",
+    "descriptionEn": "Pink gradient for self, pale pink for others, with a tiny flower doodle.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "playful",
+    "version": "1.0.0",
+    "path": "skins/sakura",
+    "status": "verified"
+  },
+  {
+    "id": "graphite",
+    "name": "石墨极简",
+    "nameEn": "Graphite Minimal",
+    "author": "linuxqq-wayland-fix",
+    "description": "石墨黑自己侧，浅灰对方侧，克制无装饰。",
+    "descriptionEn": "Graphite black for self, light gray for others; restrained and minimal.",
+    "repo": "SHORiN-KiWATA/linuxqq-wayland-fix",
+    "category": "minimal",
+    "version": "1.0.0",
+    "path": "skins/graphite",
+    "status": "verified"
+  }
+]

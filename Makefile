@@ -116,6 +116,8 @@ install: all
 	install -Dm755 $(INJ_LIB)        $(DESTDIR)$(LIBEXECDIR)/$(INJ_LIB)
 	install -Dm755 $(PTT_DECODE)     $(DESTDIR)$(LIBEXECDIR)/$(PTT_DECODE)
 	for f in src/inject/*; do install -Dm644 "$$f" "$(DESTDIR)$(LIBEXECDIR)/inject/$${f##*/}"; done
+	for d in skins/*/; do install -Dm644 "$$d/skin.json" "$(DESTDIR)$(LIBEXECDIR)/skins/$${d#skins/}skin.json"; done
+	install -Dm644 skins/community.json "$(DESTDIR)$(LIBEXECDIR)/skins/community.json"
 	install -Dm755 $(SHOT_HELPER)     $(DESTDIR)$(LIBEXECDIR)/$(SHOT_HELPER)
 	install -Dm755 src/xdg-open      $(DESTDIR)$(LIBEXECDIR)/bin/xdg-open
 	install -Dm644 $(SHOT_HELPER_DESKTOP) $(DESTDIR)$(DATADIR)/applications/$(SHOT_HELPER_DESKTOP)

@@ -1,0 +1,29 @@
+{
+  "id": "neon",
+  "name": "霓虹夜行",
+  "nameEn": "Neon Nights",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "深青荧光描边自己侧，暗紫对方侧，自带小光点装饰。",
+  "descriptionEn": "Glowing cyan self bubble, dark purple others, with a small light-dot doodle.",
+  "category": "dark",
+  "self": {
+    "background": "linear-gradient(160deg,#073642,#04202b)",
+    "color": "#a8f6ff",
+    "border": "1px solid #25e8ff",
+    "shadow": "0 0 10px rgba(37,232,255,.55),0 0 24px rgba(37,232,255,.28),inset 0 0 0 1px #25e8ff"
+  },
+  "other": {
+    "background": "linear-gradient(160deg,#2b173f,#1d0f2e)",
+    "color": "#eadcff",
+    "border": "1px solid rgba(196,141,255,.38)",
+    "shadow": "0 0 12px rgba(196,141,255,.18)"
+  },
+  "doodle": {
+    "self": {
+      "pseudo": "::after",
+      "content": "''",
+      "css": "position:absolute;top:6px;right:10px;width:6px;height:6px;border-radius:50%;background:#25e8ff;opacity:.9;pointer-events:none"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "id": "mint",
+  "name": "薄荷冰沙",
+  "nameEn": "Mint Fizz",
+  "author": "linuxqq-wayland-fix",
+  "version": "1.0.0",
+  "description": "清爽薄荷绿自己侧，浅薄荷对方侧。",
+  "descriptionEn": "Fresh mint green for self, pale mint for others.",
+  "category": "light",
+  "self": {
+    "background": "linear-gradient(135deg,#34d399 0%,#10b981 100%)",
+    "color": "#ffffff",
+    "radius": "16px",
+    "shadow": "0 2px 8px rgba(16,185,129,.35)",
+    "padding": "8px 12px"
+  },
+  "other": {
+    "background": "#ecfdf5",
+    "color": "#065f46",
+    "radius": "16px",
+    "border": "1px solid rgba(16,185,129,.25)",
+    "shadow": "0 1px 3px rgba(6,95,70,.12)",
+    "padding": "8px 12px"
+  }
+}

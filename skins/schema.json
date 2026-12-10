@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "qqbubble-skin",
+  "title": "气泡商城皮肤 skin.json",
+  "description": "本地聊天气泡皮肤描述文件。所有样式值都是纯 CSS 文本，不允许外链图片或脚本，校验细节见 docs/气泡商城.md。",
+  "type": "object",
+  "required": ["id", "name", "nameEn", "author", "version", "description", "descriptionEn", "category", "self", "other"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "小写字母开头，只允许小写字母、数字、下划线和连字符；安装目录名与选中状态都用它。"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "中文名" },
+    "nameEn": { "type": "string", "minLength": 1, "maxLength": 80, "description": "英文名" },
+    "author": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]{1,32}$" },
+    "description": { "type": "string", "minLength": 1, "maxLength": 500, "description": "中文简介" },
+    "descriptionEn": { "type": "string", "minLength": 1, "maxLength": 500, "description": "英文简介" },
+    "category": {
+      "type": "string",
+      "enum": ["dark", "light", "playful", "minimal"],
+      "description": "分类标签：深色 / 浅色 / 活泼 / 极简"
+    },
+    "self": { "$ref": "#/definitions/side", "description": "自己发的消息气泡样式" },
+    "other": { "$ref": "#/definitions/side", "description": "别人发的消息气泡样式" },
+    "doodle": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "可选纯 CSS 伪元素装饰（禁止外链图片）；键只能是 self / other。",
+      "properties": {
+        "self": { "$ref": "#/definitions/doodleSide" },
+        "other": { "$ref": "#/definitions/doodleSide" }
+      }
+    }
+  },
+  "definitions": {
+    "side": {
+      "type": "object",
+      "required": ["background", "color"],
+      "additionalProperties": false,
+      "properties": {
+        "background": { "type": "string", "minLength": 1, "maxLength": 500, "description": "纯色或 CSS 渐变，如 linear-gradient(...)；禁止 url(...) 外链。" },
+        "color": { "type": "string", "minLength": 1, "maxLength": 500, "description": "气泡内文字颜色。" },
+        "radius": { "type": "string", "maxLength": 32, "description": "border-radius，如 16px。" },
+        "border": { "type": "string", "maxLength": 120, "description": "border 值，如 1px solid rgba(...)。" },
+        "shadow": { "type": "string", "maxLength": 500, "description": "box-shadow 值。" },
+        "padding": { "type": "string", "maxLength": 60, "description": "padding 值，如 8px 12px。" }
+      }
+    },
+    "doodleSide": {
+      "type": "object",
+      "required": ["pseudo", "content", "css"],
+      "additionalProperties": false,
+      "properties": {
+        "pseudo": { "type": "string", "enum": ["::before", "::after"] },
+        "content": { "type": "string", "maxLength": 100, "description": "伪元素 content 值，如 '' 或 '✿'。" },
+        "css": { "type": "string", "maxLength": 2000, "description": "伪元素的声明列表，禁止 url(...) 与 @import。" }
+      }
+    }
+  }
+}
