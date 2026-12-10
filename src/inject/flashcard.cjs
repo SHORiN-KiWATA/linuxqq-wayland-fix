@@ -37,6 +37,7 @@ const POLL_MS = 1000;
 const PUSH_MS = 250;
 const META_RETRY_MS = 10 * 1000;  // 元数据查询失败后多久允许重试
 const CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RET_GONE = 100001;          // 闪传已删除或已过期（GetFileset 仍能查到标题，列文件时才报）
 const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
 
 function log(...args) { console.log(TAG, ...args); }
@@ -87,7 +88,13 @@ async function qfileCall(api, oidb, body) {
         signal: AbortSignal.timeout(15000),
     });
     const j = await res.json();
-    if (j.retcode !== 0) throw new Error(api + ' retcode=' + j.retcode);
+    if (j.retcode !== 0) {
+        // 服务端带中文说明，如 100001「[backend] 该闪传任务已删除或已过期」
+        const msg = String((j.error && j.error.message) || j.message || '').replace(/^\[\w+\]\s*/, '');
+        const error = new Error(msg || `${api} retcode=${j.retcode}`);
+        error.retcode = j.retcode;
+        throw error;
+    }
     return j.data || {};
 }
 
@@ -187,8 +194,14 @@ const getCardMeta = memo(async code => {
     const fsid = await codeToFileset(code);
     if (!fsid) return { code, invalid: true };
     const meta = baseMeta(code, await getFileset(fsid));
+    let grp;
     try {
-        const grp = await listPage(fsid, 20, null);
+        grp = await listPage(fsid, 20, null);
+    } catch (error) {
+        if (error.retcode === RET_GONE) return { ...meta, invalid: true, reason: error.message };
+        return meta;   // 列表失败不影响卡片
+    }
+    try {
         const files = (grp.file_list || []).filter(x => !x.is_dir).map(toFile);
         if (files.length === 1) meta.single = files[0].name;
         const img = files.find(x => x.isImage && x.physId);
@@ -397,7 +410,11 @@ function install() {
         for (const code of codes(r.open))
             getDetail(code)
                 .then(({ detail }) => call(wc, '__qqFlashcardShowDetail', code, detail))
-                .catch(error => { log('打开详情失败', code, errMsg(error)); call(wc, '__qqFlashcardShowDetail', code, { error: errMsg(error) }); });
+                .catch(error => {
+                    log('打开详情失败', code, errMsg(error));
+                    call(wc, '__qqFlashcardShowDetail', code, { error: errMsg(error) });
+                    if (error.retcode === RET_GONE) call(wc, '__qqFlashcardGone', code, errMsg(error));
+                });
         for (const code of codes(r.download)) {
             if (activeDl.has(code)) continue;
             activeDl.add(code);

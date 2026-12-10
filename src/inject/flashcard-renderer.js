@@ -260,8 +260,8 @@
             sub = '正在获取文件信息…';
         } else if (m.invalid || m.failed) {
             icon = `<div class="qq-fc-icon">${FOLDER_ICON}</div>`;
-            title = 'QQ闪传文件';
-            sub = m.invalid ? '闪传已失效或链接无效' : '获取文件信息失败，点击重试';
+            title = m.title || 'QQ闪传文件';
+            sub = m.invalid ? (m.reason || '闪传已失效或链接无效') : '获取文件信息失败，点击重试';
         } else {
             const single = m.count === 1 && m.single;
             title = m.title || single || 'QQ闪传文件';
@@ -631,6 +631,11 @@
             else renderModal();
         }
         renderCards(p.code);
+    };
+    // 打开时才发现已删除/过期（卡片元数据是早先查的）：卡片改成失效
+    window.__qqFlashcardGone = (code, reason) => {
+        metas.set(code, { ...(metas.get(code) || {}), code, invalid: true, reason });
+        renderCards(code);
     };
     window.__qqFlashcardToast = msg => toast(String(msg || ''));
     window.__qqFlashcardDebugOn = () => { debugOn = true; schedule(); };
