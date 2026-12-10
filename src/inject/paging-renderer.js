@@ -5,7 +5,7 @@
 //   - PageUp / PageDown：在当前聊天里上/下移动选中的消息（高亮一条）；
 //   - 回车：在选中的消息上弹出右键菜单（复制、转发、收藏…）；
 //   - Shift+回车：对选中的消息模拟一次鼠标左键点击（打开图片、链接等）；
-//   - Shift+↓：从消息列表跳到输入框；Shift+↑：从输入框回到消息列表；
+//   - Alt+↓：从消息列表跳到输入框；Alt+↑：从输入框回到消息列表；
 //   - 菜单弹出后：←/↑、→/↓ 切换菜单项，回车执行，Esc 关闭。
 //
 // 输入框（contenteditable）里不拦截，PgUp/PgDn 仍用于编辑文字；消息没选中时回车
@@ -299,8 +299,8 @@
             return;
         }
 
-        // Shift+↓ 进输入框；Shift+↑ 从输入框回到消息列表
-        if (key === 'ArrowDown' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        // Alt+↓ 进输入框；Alt+↑ 从输入框回到消息列表
+        if (key === 'ArrowDown' && event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
             if (editing(document.activeElement)) return;
             const input = chatInput();
             if (input) {
@@ -310,7 +310,7 @@
             }
             return;
         }
-        if (key === 'ArrowUp' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (key === 'ArrowUp' && event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
             if (!editing(document.activeElement)) return;
             event.preventDefault();
             event.stopPropagation();
