@@ -708,8 +708,19 @@
     window.__qqFlashcardToast = msg => toast(String(msg || ''));
     window.__qqFlashcardDebugOn = () => { debugOn = true; schedule(); };
 
+    // 新出现的闪传链接当场处理：MutationObserver 的回调在浏览器绘制之前执行，原始的闪传话术
+    // 不会先闪一下再变成卡片。其余变动照旧节流扫描（会话列表、自己的卡片重绘等）。
+    const hasLink = n => (n.nodeType === 1 || n.nodeType === 3) && (n.textContent || '').includes('qfile.qq.com/q/');
     new MutationObserver(records => {
-        for (const r of records) if (r.addedNodes.length || r.type === 'characterData') { schedule(); return; }
+        let any = false;
+        for (const r of records) {
+            if (r.type === 'characterData' ? hasLink(r.target) : [...r.addedNodes].some(hasLink)) {
+                try { scan(); } catch (e) { console.warn('[qq-flashcard]', e); }
+                return;
+            }
+            any = any || r.addedNodes.length > 0 || r.type === 'characterData';
+        }
+        if (any) schedule();
     }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     schedule();
 })();
