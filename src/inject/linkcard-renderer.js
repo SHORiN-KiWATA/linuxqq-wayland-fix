@@ -9,7 +9,7 @@
     const URL_RE = /https?:\/\/[^\s<>"'）】]+/g;
     const SKIP = ['--pic', '--file', '--ptt', '--video', '--audio', '--voice', 'ark-element', 'markdown-element',
         'personalization-bubble', 'qq-fc-card'];
-    const done = new WeakSet();
+    const done = new Map();   // 消息 key → 卡片节点：按消息 id（没有就用 URL+文本）标记，卡片掉了还能重建
     let seq = 0;
     const cfg = (typeof window !== 'undefined' && window.__qqLinkCardConfig) || {};
     let warned = false;
@@ -60,6 +60,35 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         return false;
     }
 
+    // 消息的稳定标记：优先用 QQ 给消息挂的 id 属性；没有就退回 URL + 前 120 字文本。
+    // 有 id 时同一条消息重渲染也能认出来；没 id 时就算偶尔撞车，也只是少补一张卡。
+    function msgKey(el, url, text) {
+        try {
+            const node = el.closest('[data-msgid],[data-msg-id],[data-message-id]');
+            const id = node && (node.getAttribute('data-msgid') || node.getAttribute('data-msg-id') || node.getAttribute('data-message-id'));
+            if (id) return 'id:' + id;
+        } catch (e) { /* 取不到属性就走兜底 */ }
+        return 'u:' + url + '|' + String(text || '').slice(0, 120);
+    }
+
+    // 已经有原生预览才跳过；被我们的 CSS 藏掉（display:none / visibility:hidden / 没有盒子）的不算，
+    // 否则开了 HIDE_NATIVE 反而永远补不上自己的卡片
+    function nativePreviewVisible(el) {
+        let list;
+        try {
+            list = el.querySelectorAll('[class*="link-card"],[class*="linkCard"],[class*="link-preview"],[class*="linkPreview"],[class*="webcard"],[class*="url-card"],[class*="urlCard"],.ark-element');
+        } catch (e) { return false; }
+        for (const n of list) {
+            try {
+                if (!n.getClientRects().length) continue;
+                const cs = getComputedStyle(n);
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            } catch (e) { return true; }
+            return true;
+        }
+        return false;
+    }
+
     async function buildCard(url) {
         const card = document.createElement('a');
         card.className = 'qq-lc';
@@ -72,6 +101,7 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         body.className = 'qq-lc__body';
         const title = document.createElement('div');
         title.className = 'qq-lc__title';
+        // 描述先不内联 display:none，等 deliver 拿到 data.desc 再决定显不显示（提前藏起来会导致永远不显示）
         const desc = document.createElement('div');
         desc.className = 'qq-lc__desc';
         const site = document.createElement('div');
@@ -104,17 +134,24 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
             } catch (e) { warn(e); }
         }
 
+        // 图标加载失败（dataURL 坏了、离线、图标接口 404）就用首字母方块兜底
+        icon.addEventListener('error', fallbackIcon);
+
         // 主进程抓好元数据后会回调这个函数（走 console 桥，绕开 app:// 页面的 CSP）
+        let cleanup = null;
         const deliver = data => {
             try {
-                if (!data) return;
+                if (cleanup) { clearTimeout(cleanup); cleanup = null; }
+                // 主进程失败会回 { ok:false }：保留域名标题并走首字母图标，别让卡片一直空着
+                if (!data || data.ok === false) { fallbackIcon(); return; }
                 title.textContent = data.title || host;
                 desc.textContent = data.desc || '';
+                desc.style.display = data.desc ? '' : 'none';
                 site.textContent = data.site || host;
-                if (data.iconData) icon.src = data.iconData;
+                // 只认 data:image/：图标要么是图片 dataURL，要么就用首字母方块，别的协议一律不用
+                if (typeof data.iconData === 'string' && data.iconData.startsWith('data:image/')) icon.src = data.iconData;
                 else fallbackIcon();
                 card.title = data.title || url;
-                if (!data.desc) desc.style.display = 'none';
             } catch (e) { warn(e); }
         };
         window.__qqLinkCardDeliver = window.__qqLinkCardDeliver || ((token, d) => {
@@ -123,6 +160,14 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         });
         const token = 'lc' + (++seq) + '-' + Math.random().toString(36).slice(2, 8);
         (window.__qqLinkCardWait = window.__qqLinkCardWait || {})[token] = deliver;
+        // 十五秒还没回包就回收 token，等待表不会越挂越多（正常/失败主进程都会回一声）
+        cleanup = setTimeout(() => {
+            cleanup = null;
+            try {
+                const wait = window.__qqLinkCardWait || {};
+                if (wait[token] === deliver) delete wait[token];
+            } catch (e) { /* 回收失败不影响显示 */ }
+        }, 15000);
         // 优先走 preload 暴露的 ipc 桥；没有桥（旧版没挂上）才退回 console 信令
         if (window.__qqLinkCard && typeof window.__qqLinkCard.request === 'function') {
             window.__qqLinkCard.request(token, url);
@@ -138,7 +183,6 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         }
         // 十秒还没回来就先用兜底图标，别一直空着
         setTimeout(() => { try { if (icon.isConnected && !icon.src) fallbackIcon(); } catch (e) {} }, 10000);
-        if (!desc.textContent) desc.style.display = 'none';
         return card;
     }
 
@@ -146,10 +190,13 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
         try {
             css();
             for (const el of document.querySelectorAll(SEL)) {
-                if (el.querySelector('[' + CARD_ATTR + ']')) continue;
-                // QQ 自己偶尔会渲染链接预览，已经有的话就别重复堆一张
-                if (el.querySelector('[class*="link-card"], [class*="linkCard"], [class*="link-preview"], .ark-element')) continue;
+                // QQ 自己偶尔会渲染链接预览，已经有（而且真的显示着）的话就别重复堆一张
+                if (nativePreviewVisible(el)) continue;
                 if (skipped(el)) continue;
+                if (done.size > 300) {
+                    // 清掉卡片已经不在页面上的标记，done 不会随着聊天记录无限长（null 是请求中的占位）
+                    for (const [k, card] of done) if (card && !card.isConnected) done.delete(k);
+                }
                 if (cfg.verbose && !window.__qqLcLast) {
                     window.__qqLcLast = 1;
                     setTimeout(() => {
@@ -206,16 +253,32 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
                 if (!m) continue;
                 let url = m[0].replace(/[),.;]+$/, '');
                 if (url.length < 8 || url.length > 800) continue;
-                if (done.has(el)) continue;
-                done.add(el);
+                const key = msgKey(el, url, text);
+                // 元素里已经有一张链接相同的卡片：记下标记直接跳过；链接对不上说明气泡被 QQ 复用了，删掉重做
+                const existing = el.querySelector('[' + CARD_ATTR + ']');
+                if (existing) {
+                    if (existing.getAttribute(CARD_ATTR) === url) { done.set(key, existing); continue; }
+                    try { existing.remove(); } catch (e) { /* 删不掉也不影响下面重建 */ }
+                }
+                // 同一消息之前做过：卡片还挂在这条消息里就跳过；被 QQ 重渲染/删掉了就清标记重建
+                const prev = done.get(key);
+                if (prev === null) continue;   // 上一轮已经发了请求，等它回来
+                if (prev) {
+                    if (prev.isConnected && el.contains(prev)) continue;
+                    done.delete(key);
+                }
+                done.set(key, null);   // 先占位，避免同一轮扫描里重复发请求
                 buildCard(url).then(card => {
                     try {
-                        if (!document.contains(el)) return;
-                        if (el.querySelector('[' + CARD_ATTR + ']')) return;
+                        if (!document.contains(el) || el.querySelector('[' + CARD_ATTR + ']')) {
+                            done.delete(key);   // 没真插进去：清掉占位，下轮还能重试
+                            return;
+                        }
                         const host = el.querySelector('.message-content, .mix-message__inner') || el;
                         host.appendChild(card);
-                    } catch (e) { warn(e); }
-                }).catch(e => warn(e));
+                        done.set(key, card);
+                    } catch (e) { done.delete(key); warn(e); }
+                }).catch(e => { done.delete(key); warn(e); });
             }
         } catch (e) { warn(e); }
     }
