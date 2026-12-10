@@ -207,6 +207,8 @@ linuxqq-wayland-fix uninstall   # 恢复原样
 
 只在 `~/.local/share/applications/` 里放同名快捷方式，不改动系统文件。卸载本工具前请先运行 `uninstall`，否则菜单里的 QQ 会消失；QQ 更新后如果原快捷方式变了（名称、图标等），再运行一次 `install` 即可。
 
+用 Gear Lever、AppImageLauncher 管理的 QQ AppImage，快捷方式本来就在 `~/.local/share/applications/` 里，`install` 会就地改写它（原文件备份，`uninstall` 还原），改成通过修复版启动那个 AppImage，Gear Lever 里照样能看到和更新 QQ；用它们更新 QQ 后快捷方式会被重写，再运行一次 `install`。没装 `linuxqq` 时，「QQ（Wayland修复版）」也会从这些快捷方式里找到 AppImage；手动放的 AppImage 用 `QQ_WAYLAND_FIX_QQ=/path/to/QQ.AppImage` 指定。
+
 ## 已知问题或解决办法
 
 - 使用 Easy Effects 时，需在它的输入和输入排除名单里都加上 `TRAE`，否则 QQ 一开共享就会崩；

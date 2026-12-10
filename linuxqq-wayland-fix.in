@@ -71,6 +71,9 @@ find_qq() {
         command -v linuxqq
     elif [[ -x /opt/QQ/qq ]]; then
         echo /opt/QQ/qq
+    else
+        # Gear Lever / AppImageLauncher 管理的 AppImage：从它们放在用户目录的快捷方式里找
+        user_qq_appimages | head -1 | cut -f2
     fi
 }
 
@@ -522,11 +525,61 @@ system_desktop() {
     return 1
 }
 
+# 文件是不是 AppImage（文件头第 8～10 字节是 "AI" 加类型 1 或 2）
+is_appimage() {
+    [[ -f "$1" ]] || return 1
+    case "$(od -An -tx1 -j8 -N3 "$1" 2>/dev/null | tr -d ' \n')" in
+        414901|414902) return 0 ;;
+    esac
+    return 1
+}
+
+# 用户目录里启动 QQ AppImage 的快捷方式，每行「.desktop 路径<TAB>AppImage 路径」。
+# Gear Lever 把 AppImage 放进 ~/AppImages，快捷方式写成 ~/.local/share/applications/qq.desktop；
+# AppImageLauncher 写成 appimagekit_<哈希>-QQ.desktop。这些都不在系统目录里，system_desktop 找不到。
+# 认法：[Desktop Entry] 的 Name 或 X-AppImage-Name 是 QQ（Gear Lever 可能在 Name 后面加版本号），
+# TryExec（没有就取 Exec 里 env 和变量赋值之后的第一个词）是 AppImage。本工具改写过的也算（TryExec 保留原值）。
+user_qq_appimages() {
+    local f line
+    for f in "$USER_APPS"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        line=$(awk '
+            /^\[/ { main = ($0 == "[Desktop Entry]"); next }
+            !main { next }
+            /^Name[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); name = $0; next }
+            /^X-AppImage-Name[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); xname = $0; next }
+            /^TryExec[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); tryexec = $0; next }
+            /^Exec[ \t]*=/ { sub(/^[^=]*=[ \t]*/, ""); exec = $0; next }
+            END {
+                if (!(name == "QQ" || name ~ /^QQ \(/ || xname == "QQ")) exit
+                p = tryexec
+                while (p == "") {
+                    sub(/^[ \t]+/, "", exec)
+                    if (exec == "") break
+                    c = substr(exec, 1, 1)
+                    if (c == "\"" || c == "\047") { j = index(substr(exec, 2), c); tok = j ? substr(exec, 1, j + 1) : exec }
+                    else if (match(exec, /[ \t]/)) tok = substr(exec, 1, RSTART - 1)
+                    else tok = exec
+                    exec = substr(exec, length(tok) + 1)
+                    if (tok == "env" || tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+                    p = tok
+                    if (c == "\"" || c == "\047") p = substr(p, 2, length(p) - 2)
+                }
+                if (p != "") print p
+            }' "$f")
+        [[ -n "$line" ]] && is_appimage "$line" && printf '%s\t%s\n' "$f" "$line"
+    done
+}
+
 # install / uninstall：覆盖原生 QQ 快捷方式。
 # 桌面环境对同名 .desktop 优先用 $XDG_DATA_HOME/applications 里的那份，所以在那里放：
 #   - QQ 包入口的副本，Exec 改成本启动器 —— 原来的「QQ」就启动修复版；
 #   - linuxqq-wayland-fix.desktop 的副本，加 NoDisplay=true —— 藏起「QQ（Wayland修复版）」，免得菜单里有两个 QQ。
 # QQ 包入口：linuxqq 和腾讯官方 deb/rpm 是 qq.desktop，linuxqq-appimage 是 linuxqq.desktop。
+# Gear Lever / AppImageLauncher 管理的 AppImage，入口本来就在用户目录（见 user_qq_appimages），就地改写：
+# Exec 换成「env QQ_WAYLAND_FIX_QQ=<AppImage> linuxqq-wayland-fix <原来的参数>」，TryExec 保持 AppImage 路径
+# （Gear Lever 靠 TryExec 认出自己管理的应用，改了它就不在 Gear Lever 里显示了）。Gear Lever 更新 QQ 时会
+# 重写这个文件，更新后再运行一次 install。
 # 写入的文件带 X-LinuxQQ-Wayland-Fix 标记，uninstall 只删带标记的；用户目录里原有的同名文件先改名备份，uninstall 时还原。
 # 副本带 TryExec：本工具被卸载后它不会变成点了没反应的入口，但桌面环境也不会退回 QQ 包的入口
 # （GLib 实测：用户目录的同名条目加载失败，整个 ID 就没了），所以卸载本工具前要先 uninstall。
@@ -539,19 +592,61 @@ tilde() {
     [[ "$1" == "$HOME"/* ]] && echo "~${1#"$HOME"}" || echo "$1"
 }
 
-# 把 $2 改写后写到用户目录的 $1：override = 改 Exec 启动本启动器；hidden = 加 NoDisplay=true。
+# 把一个参数写成 .desktop Exec 里的形式：含空格等特殊字符的整个用双引号括起来。
+# 含 " ` $ \ % 的（要多层转义）不支持，返回 1。
+desktop_exec_arg() {
+    local s="$1"
+    [[ "$s" == *[\"\`\$\\%]* || "$s" == *$'\n'* ]] && return 1
+    if [[ "$s" == *[[:space:]\'\<\>\~\|\&\;\*\?\#\(\)]* ]]; then
+        printf '"%s"\n' "$s"
+    else
+        printf '%s\n' "$s"
+    fi
+}
+
+# 把 $2 改写后写到用户目录的 $1：override = 改 Exec 启动本启动器；hidden = 加 NoDisplay=true；
+# appimage = 用本启动器启动 $4 这个 AppImage（$2 可以就是 $1 本身，就地改写）。
 # 只动 [Desktop Entry] 组，[Desktop Action ...] 等原样保留。用户目录里原有的同名文件先备份，并输出它的名字。
 write_desktop() {
-    local id="$1" src="$2" kind="$3" dst="$USER_APPS/$1"
+    local id="$1" src="$2" kind="$3" img="${4:-}" dst="$USER_APPS/$1" envarg=""
+    if [[ "$kind" == appimage ]]; then
+        envarg=$(desktop_exec_arg "QQ_WAYLAND_FIX_QQ=$img") || {
+            echo "linuxqq-wayland-fix: AppImage 路径里有不支持的字符：$img" >&2
+            return 1
+        }
+    fi
     if [[ -e "$dst" ]] && ! is_our_desktop "$dst"; then
         mv -f "$dst" "$dst$DESKTOP_BACKUP" || return 1
+        [[ "$src" == "$dst" ]] && src="$dst$DESKTOP_BACKUP"
         echo "$id"
     fi
-    awk -v kind="$kind" -v mark="$DESKTOP_MARK" '
+    awk -v kind="$kind" -v mark="$DESKTOP_MARK" -v img="$img" -v envarg="$envarg" '
+        # Exec 的值：开头的 env 和变量赋值保留，第一个可执行文件（AppImage）换成本启动器，后面的参数保留
+        function appimage_exec(v,   vars, c, j, tok) {
+            vars = ""
+            while (1) {
+                sub(/^[ \t]+/, "", v)
+                if (v == "") return "env" vars " " envarg " linuxqq-wayland-fix %U"
+                c = substr(v, 1, 1)
+                if (c == "\"" || c == "\047") { j = index(substr(v, 2), c); tok = j ? substr(v, 1, j + 1) : v }
+                else if (match(v, /[ \t]/)) tok = substr(v, 1, RSTART - 1)
+                else tok = v
+                v = substr(v, length(tok) + 1)
+                if (tok == "env") continue
+                if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+                    if (tok !~ /^QQ_WAYLAND_FIX_QQ=/) vars = vars " " tok
+                    continue
+                }
+                return "env" vars " " envarg " linuxqq-wayland-fix" v
+            }
+        }
         function extra() {
             if (kind == "override") {
                 print "Exec=linuxqq-wayland-fix %U"
                 print "TryExec=linuxqq-wayland-fix"
+            } else if (kind == "appimage") {
+                if (!seen_exec) print "Exec=" appimage_exec("")
+                if (!seen_tryexec) print "TryExec=" img
             } else {
                 print "NoDisplay=true"
             }
@@ -560,6 +655,12 @@ write_desktop() {
         /^\[/ { if (main) extra(); main = ($0 == "[Desktop Entry]"); print; next }
         main && /^(NoDisplay|Hidden)[ \t]*=/ { next }
         main && kind == "override" && /^(Exec|TryExec|DBusActivatable)[ \t]*=/ { next }
+        main && kind == "appimage" && /^DBusActivatable[ \t]*=/ { next }
+        main && kind == "appimage" && /^Exec[ \t]*=/ {
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v)
+            print "Exec=" appimage_exec(v); seen_exec = 1; next
+        }
+        main && kind == "appimage" && /^TryExec[ \t]*=/ { seen_tryexec = 1 }
         { print }
         END { if (main) extra() }
     ' "$src" > "$dst.tmp" && mv -f "$dst.tmp" "$dst"
@@ -575,18 +676,32 @@ refresh_user_apps() {
 tick() { printf '\e[32m✓\e[0m %s\n' "$*"; }
 
 install_desktop() {
-    local id src b t targets=() backed=() hidden=0
+    local id src b f img i found=0 ids=() srcs=() kinds=() imgs=() backed=() hidden=0
+    # 先找用户目录里的 QQ AppImage 入口（同名的 qq.desktop 会盖住系统那份，所以它优先）
+    while IFS=$'\t' read -r f img; do
+        found=1
+        src="$f"
+        if is_our_desktop "$f"; then
+            [[ -e "$f$DESKTOP_BACKUP" ]] || continue   # 已经改写过，又没有原件可重新生成：保持原样
+            src="$f$DESKTOP_BACKUP"
+        fi
+        ids+=("${f##*/}") srcs+=("$src") kinds+=(appimage) imgs+=("$img")
+    done < <(user_qq_appimages)
     for id in "${QQ_DESKTOP_IDS[@]}"; do
-        src=$(system_desktop "$id") && targets+=("$id=$src")
+        [[ " ${ids[*]} " == *" $id "* ]] && continue
+        src=$(system_desktop "$id") || continue
+        found=1
+        ids+=("$id") srcs+=("$src") kinds+=(override) imgs+=("")
     done
-    if [[ ${#targets[@]} -eq 0 ]]; then
-        echo "linuxqq-wayland-fix: 找不到 QQ 的快捷方式（${QQ_DESKTOP_IDS[*]}），确认已安装 linuxqq 或 linuxqq-appimage" >&2
+    if [[ $found -eq 0 ]]; then
+        echo "linuxqq-wayland-fix: 找不到 QQ 的快捷方式（系统里的 ${QQ_DESKTOP_IDS[*]}，或 $(tilde "$USER_APPS") 里启动 QQ AppImage 的），确认已安装 linuxqq、linuxqq-appimage，或用 Gear Lever 等工具集成了 QQ 的 AppImage" >&2
         return 1
     fi
     mkdir -p "$USER_APPS" || return 1
-    for t in "${targets[@]}"; do
-        b=$(write_desktop "${t%%=*}" "${t#*=}" override) || return 1
+    for i in "${!ids[@]}"; do
+        b=$(write_desktop "${ids[i]}" "${srcs[i]}" "${kinds[i]}" "${imgs[i]}") || return 1
         [[ -n "$b" ]] && backed+=("$b")
+        [[ "${kinds[i]}" == appimage ]] && tick "$(tilde "$USER_APPS/${ids[i]}") 改为用修复版启动 $(tilde "${imgs[i]}")"
     done
     if src=$(system_desktop "$FIX_DESKTOP_ID"); then
         b=$(write_desktop "$FIX_DESKTOP_ID" "$src" hidden) || return 1
@@ -597,13 +712,17 @@ install_desktop() {
     tick "菜单里的「QQ」改为启动修复版"
     [[ $hidden -eq 1 ]] && tick "隐藏「QQ（Wayland修复版）」"
     for b in "${backed[@]}"; do tick "备份原有的 $b"; done
+    [[ " ${kinds[*]} " == *" appimage "* ]] && echo "用 Gear Lever 等工具更新 QQ 后，快捷方式会被重写，再运行一次 install 即可"
     echo "恢复原样：linuxqq-wayland-fix uninstall"
 }
 
 uninstall_desktop() {
     local id f qq=0 shown=0 restored=()
-    for id in "${QQ_DESKTOP_IDS[@]}" "$FIX_DESKTOP_ID"; do
-        f="$USER_APPS/$id"
+    # 本工具写过的入口除了固定的几个，还有就地改写的 AppImage 入口（名字不定），所以扫整个目录
+    for f in "$USER_APPS"/*.desktop "$USER_APPS"/*.desktop"$DESKTOP_BACKUP"; do
+        f=${f%"$DESKTOP_BACKUP"}
+        [[ -e "$f" || -e "$f$DESKTOP_BACKUP" ]] || continue
+        id=${f##*/}
         if is_our_desktop "$f"; then
             rm -f "$f" || return 1
             [[ "$id" == "$FIX_DESKTOP_ID" ]] && shown=1 || qq=1
@@ -633,16 +752,16 @@ doctor() {
     echo
     echo "[基础]"
     local qq; qq=$(find_qq)
-    [[ -n "$qq" ]] && pass "QQ 启动方式: $qq" || bad "找不到 QQ（linuxqq 或 /opt/QQ/qq），可用 QQ_WAYLAND_FIX_QQ 指定"
+    [[ -n "$qq" ]] && pass "QQ 启动方式: $qq" || bad "找不到 QQ（linuxqq、/opt/QQ/qq，或用户目录里启动 QQ AppImage 的快捷方式），可用 QQ_WAYLAND_FIX_QQ 指定"
     local qqinst; qqinst=$(qq_installed)
     if [[ -n "$qqinst" ]]; then
         pass "QQ 安装: $qqinst"
     else
         note "未检测到已安装的 linuxqq / linuxqq-appimage 包（可能手动安装）"
     fi
-    local id overridden=()
-    for id in "${QQ_DESKTOP_IDS[@]}"; do
-        is_our_desktop "$USER_APPS/$id" && overridden+=("$(tilde "$USER_APPS/$id")")
+    local f overridden=()
+    for f in "$USER_APPS"/*.desktop; do
+        [[ "${f##*/}" != "$FIX_DESKTOP_ID" ]] && is_our_desktop "$f" && overridden+=("$(tilde "$f")")
     done
     [[ ${#overridden[@]} -gt 0 ]] && pass "已覆盖原生 QQ 快捷方式: ${overridden[*]}（linuxqq-wayland-fix uninstall 恢复）"
     [[ -r "$SCREENSHARE_LIB" ]] && pass "屏幕共享修复: $SCREENSHARE_LIB" || bad "找不到 $SCREENSHARE_LIB"
@@ -967,7 +1086,7 @@ esac
 
 QQ=$(find_qq)
 if [[ -z "$QQ" ]]; then
-    echo "linuxqq-wayland-fix: 找不到 QQ（linuxqq 或 /opt/QQ/qq），可用 QQ_WAYLAND_FIX_QQ 指定" >&2
+    echo "linuxqq-wayland-fix: 找不到 QQ（linuxqq、/opt/QQ/qq，或用户目录里启动 QQ AppImage 的快捷方式），可用 QQ_WAYLAND_FIX_QQ 指定" >&2
     exit 1
 fi
 
