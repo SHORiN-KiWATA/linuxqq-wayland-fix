@@ -82,9 +82,11 @@
     // ---------------- 设置页里的「气泡商城」面板 ----------------
     const looksLikeSettings = () => {
         try {
-            if (/setting/i.test(location.hash || '')) return true;
+            // 聊天窗口也带「设置」字样，先把它排除掉：聊天页一定有消息列表容器。
+            if (document.querySelector('.msg-content-container, .ml-list, [class*="chat-msg"]')) return false;
             const text = (document.body && document.body.innerText || '').slice(0, 4000);
-            return /调色盘|外观|个性化/.test(text) && /设置/.test(text);
+            if (!/设置/.test(text)) return false;
+            return /调色盘|聊天背景|气泡|外观|个性化/.test(text);
         } catch (e) { return false; }
     };
 
@@ -126,14 +128,44 @@
         return '';
     }
 
-    async function apply(id) {
+    // 切换先把本地样式换掉（一定能生效），再把选择告诉主进程落盘（失败也不影响观感）。
+    function applyLocal(id) {
         try {
-            await fetch('qqbubble://apply/' + encodeURIComponent(id), { cache: 'no-store' });
-            const res = await fetch('qqbubble://list', { cache: 'no-store' });
-            const data = await res.json();
-            updateCfg(data);
+            const map = cfg.cssMap || {};
+            const css = map[id] || (cfg.skin === id ? cfg.css : '');
+            if (!css) return false;
+            cfg.skin = id;
+            cfg.css = css;
+            const style = document.getElementById(STYLE_ID);
+            if (style) style.textContent = css;
+            const root = document.documentElement;
+            if (root.dataset) root.dataset.qqBubbleSkin = id;
+            else root.setAttribute('data-qq-bubble-skin', id);
+            paint();
             return true;
         } catch (e) { warn(e); return false; }
+    }
+    async function persist(id) {
+        try { await fetch('qqbubble://apply/' + encodeURIComponent(id), { cache: 'no-store' }); }
+        catch (e) { /* 协议不可用就算了，本地已经生效 */ }
+    }
+    let channel = null;
+    try { channel = new BroadcastChannel('qqbubble'); } catch (e) { channel = null; }
+    if (channel) {
+        try {
+            channel.onmessage = ev => {
+                const msg = ev && ev.data;
+                if (msg && msg.type === 'apply' && msg.id && msg.id !== cfg.skin) applyLocal(msg.id);
+            };
+        } catch (e) { warn(e); }
+    }
+
+    function apply(id) {
+        const ok = applyLocal(id);
+        if (!ok) return false;
+        try { if (channel) channel.postMessage({ type: 'apply', id }); } catch (e) { warn(e); }
+        persist(id);
+        return true;
     }
 
     function updateCfg(data) {
@@ -202,7 +234,7 @@
             desc.textContent = skin.description || '';
             item.appendChild(name); item.appendChild(demoBox); item.appendChild(desc);
             item.addEventListener('click', async () => {
-                const ok = await apply(skin.id);
+                const ok = apply(skin.id);
                 if (!ok) return;
                 for (const n of grid.children) delete n.dataset.on;
                 item.dataset.on = '1';

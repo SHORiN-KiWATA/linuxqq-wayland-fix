@@ -160,10 +160,13 @@ function registerProtocol(getState) {
 let renderer = '';
 function payloadFor(skins, current) {
     const skin = skins.find(s => s.id === current) || skins[0] || null;
+    const cssMap = {};
+    for (const s of skins) cssMap[s.id] = compileCss(s);
     const config = {
         skin: skin ? skin.id : '',
         css: skin ? compileCss(skin) : '',
-        list: skins.map(s => ({ id: s.id, name: s.name, nameEn: s.nameEn, author: s.author, category: s.category, description: s.description })),
+        cssMap,
+        list: skins.map(s => ({ id: s.id, name: s.name, nameEn: s.nameEn, author: s.author, category: s.category, description: s.description, self: s.self, other: s.other })),
         verbose: enabled('QQ_BUBBLE_SKIN_VERBOSE'),
     };
     return 'window.__qqBubbleMarketConfig=' + JSON.stringify(config).replace(/</g, '\\u003c') + ';\n' + renderer;
