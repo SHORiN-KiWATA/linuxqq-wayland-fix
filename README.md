@@ -85,7 +85,7 @@
 
 - 聊天气泡皮肤
 
-  纯文本消息气泡可以换成本地 CSS 皮肤，只有自己看得见，不影响对方显示；内置 `aurora`、`paper`、`neon` 三套。用 `QQ_BUBBLE_SKIN_DISABLE=1` 可以关闭，详见 [docs/气泡皮肤.md](docs/气泡皮肤.md)。
+  纯文本消息气泡可以换成本地 CSS 皮肤，只有自己看得见，不影响对方显示；内置 `aurora`、`paper`、`neon` 三套。默认关闭，设置 `QQ_BUBBLE_SKIN_ENABLE=1` 开启，详见 [docs/气泡皮肤.md](docs/气泡皮肤.md)。
 
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 

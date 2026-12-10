@@ -5,7 +5,7 @@
 //   ~/.config/linuxqq-wayland-fix/bubbles/<id>/skin.json   用户自己放/商城安装的
 //
 // 环境变量：
-//   QQ_BUBBLE_SKIN_DISABLE=1   关掉整套（含面板）
+//   QQ_BUBBLE_SKIN_ENABLE=1    开启整套（含面板），默认关闭
 //   QQ_BUBBLE_SKIN=<id>        临时指定皮肤（优先于状态文件）
 //
 // 页面与主进程之间的接口：自定义协议 qqbubble://
@@ -249,7 +249,7 @@ function broadcast(skins) {
 }
 
 function install() {
-    if (enabled('QQ_BUBBLE_SKIN_DISABLE')) { console.log(TAG, '已由 QQ_BUBBLE_SKIN_DISABLE 关闭'); return; }
+    if (process.env.QQ_BUBBLE_SKIN_ENABLE !== '1') { console.log(TAG, '默认关闭，QQ_BUBBLE_SKIN_ENABLE=1 开启'); return; }
 
     try { renderer = fs.readFileSync(path.join(__dirname, 'bubblemarket-renderer.js'), 'utf8'); }
     catch (error) { console.log(TAG, '读取渲染脚本失败:', error && error.message || error); return; }

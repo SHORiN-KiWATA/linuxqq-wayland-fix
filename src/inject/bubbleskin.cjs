@@ -1,7 +1,7 @@
 // 本地自绘聊天气泡皮肤（主进程部分）：聊天窗口加载时注入 bubbleskin-renderer.js，说明见 docs/气泡皮肤.md。
 //
 // 环境变量：
-//   QQ_BUBBLE_SKIN_DISABLE=1   关闭（与其它模块一致，设为 0 也视为开启）
+//   QQ_BUBBLE_SKIN_ENABLE=1    开启（默认关闭）
 //   QQ_BUBBLE_SKIN=<皮肤名>     选择皮肤，默认 aurora；可选 aurora / paper / neon
 //   QQ_BUBBLE_SKIN_VERBOSE=1   打印调试日志
 'use strict';
@@ -16,8 +16,8 @@ const RENDERER_PAGE = 'app://./renderer/index.html';
 const enabled = name => !!process.env[name] && process.env[name] !== '0';
 
 function install() {
-    if (enabled('QQ_BUBBLE_SKIN_DISABLE')) {
-        console.log(TAG, '已由 QQ_BUBBLE_SKIN_DISABLE 关闭');
+    if (process.env.QQ_BUBBLE_SKIN_ENABLE !== '1') {
+        console.log(TAG, '默认关闭，QQ_BUBBLE_SKIN_ENABLE=1 开启');
         return;
     }
 
