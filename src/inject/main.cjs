@@ -5,10 +5,14 @@
 const original = process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
 delete process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
 
-try {
-    require('./ptt.cjs').install();
-} catch (error) {
-    console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
+const off = name => !!process.env[name] && process.env[name] !== '0';
+
+if (!off('QQ_PTT_FIX_DISABLE')) {
+    try {
+        require('./ptt.cjs').install();
+    } catch (error) {
+        console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
+    }
 }
 
 try {

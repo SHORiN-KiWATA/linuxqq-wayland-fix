@@ -1,31 +1,32 @@
-// 闪传卡片渲染层。
+// 闪传卡片（聊天窗口部分，由 flashcard.cjs 在 app://./renderer/index.html 的 dom-ready 时注入）。
 //
-// Linux QQ 把闪传消息降级成纯文本链接（qfile.qq.com/q/<code>）。本脚本：
-//   1. 用 MutationObserver 找到聊天消息区里的这种链接，就地改写成手机 QQ 风格的卡片
-//      （有封面缩略图就显示封面，否则显示图标）；
-//   2. 点击卡片 -> 请求主进程拉取文件集详情，弹出文件列表（图片显示缩略图）；
-//   3. 弹窗里点「下载到本地」-> 主进程流式下载，回推进度/速度/保存位置，实时显示。
+//   1. 找到聊天消息里的 qfile.qq.com/q/<code> 链接，在消息气泡处换成一张文件卡片
+//      （气泡里只有链接和几句说明时隐藏原气泡，否则卡片放在气泡后面）；
+//   2. 点卡片 -> 主进程拉文件列表 -> 弹窗（图片带缩略图）；弹窗里下载、看进度、打开目录。
 //
-// 关键点（踩过的坑）：
-//   - 缩略图/封面：文件下载 URL 带 Referer: app://... 会被服务端 400，
-//     必须 <img referrerpolicy="no-referrer">。
-//   - 只在聊天消息区渲染：会话列表（左侧最近联系人预览）里也会命中同样的文本，要排除，
-//     否则侧边栏会挤进一张大卡片。
-//   - 与主进程通信全部走「主进程定时 executeJavaScript 拉取/回推」，渲染层不主动回连
-//     （QQ 各窗口 session 不确定，拉取最稳）。
+// 注意：
+//   - 缩略图 URL 带 Referer: app://... 会被服务端 400，<img> 必须 referrerpolicy=no-referrer。
+//   - 会话列表的消息预览、输入框里也会出现同样的文本，要跳过。
+//   - 消息列表的节点会被 Vue 复用给别的消息，每次扫描都要核对卡片还对不对得上。
+//   - 配色不依赖 QQ 的 CSS 变量名（会随版本变），按聊天区实际背景亮度切换浅色/深色。
 (() => {
     if (window.__qqFlashcard) return;
     window.__qqFlashcard = true;
 
-    const RE = /qfile\.qq\.com\/q\/([A-Za-z0-9_-]+)/;
-    // 会话列表 / 侧边栏容器：命中其中的闪传文本不渲染卡片（那只是消息预览）
-    const SKIP_SEL = '.recent-contact-item,.recent-contact,.viewport-list,.list-toggler,.two-col-layout__aside,.item__summary';
-    const openQ = [];
-    const dlQ = [];
-    const done = new WeakSet();
-    const cardByCode = new Map();
-    const pending = new Set();
-    const modalByCode = new Map();
+    const RE = /qfile\.qq\.com\/q\/([A-Za-z0-9_-]{1,64})/;
+    const SKIP_SEL = '.recent-contact-item,.recent-contact,.viewport-list,.list-toggler,.two-col-layout__aside,' +
+        '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask';
+    const BUBBLE_SEL = '.msg-content-container';
+    const HIDE_IF_REST_UNDER = 80;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
+
+    const q = { meta: new Set(), open: [], download: [], reveal: [] };
+    const metas = new Map();       // code -> meta
+    const progress = new Map();    // code -> 最近一次进度
+    const entries = new Map();     // 气泡/锚点元素 -> {code, card, hidden}
+    let modal = null;              // {code, mask}
+    let debugOn = false;
+    const debugQ = [];
+    const debugSeen = new Set();
 
     // ---------- 格式化 ----------
     function fmtSize(n) {
@@ -35,38 +36,54 @@
         if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
         return n + ' B';
     }
-    function fmtSpeed(bps) {
-        bps = Number(bps) || 0;
-        if (bps >= 1048576) return (bps / 1048576).toFixed(1) + ' MB/s';
-        if (bps >= 1024) return (bps / 1024).toFixed(1) + ' KB/s';
-        return bps.toFixed(0) + ' B/s';
-    }
-    function fmtLeft(sec) {
-        sec = Number(sec) || 0;
+    const fmtSpeed = bps => fmtSize(bps) + '/s';
+    function fmtLeft(expire) {
+        if (!expire) return '';
+        const sec = (expire - Date.now()) / 1000;
         if (sec <= 0) return '已过期';
-        const d = Math.floor(sec / 86400);
-        if (d >= 1) return `剩 ${d} 天`;
-        const h = Math.floor(sec / 3600);
-        if (h >= 1) return `剩 ${h} 小时`;
-        const m = Math.floor(sec / 60);
-        return m >= 1 ? `剩 ${m} 分钟` : '即将过期';
+        if (sec >= 86400) return `${Math.floor(sec / 86400)} 天后过期`;
+        if (sec >= 3600) return `${Math.floor(sec / 3600)} 小时后过期`;
+        return `${Math.max(1, Math.floor(sec / 60))} 分钟后过期`;
     }
-    const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico'];
-    const VID_EXT = ['mp4', 'mov', 'avi', 'mkv', 'flv', 'webm'];
-    const AUD_EXT = ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a'];
-    const ARC_EXT = ['zip', 'rar', '7z', 'tar', 'gz'];
-    function extOf(name) { const m = /\.([A-Za-z0-9]+)$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; }
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+    const extOf = name => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; };
+
+    // ---------- 图标（QQ 文件消息那种带扩展名的折角文件图标） ----------
+    const KINDS = [
+        ['image', '#21b36b', 'png jpg jpeg gif webp bmp svg ico avif heic'],
+        ['video', '#7a5cf0', 'mp4 mov avi mkv flv webm wmv m4v'],
+        ['audio', '#f5832a', 'mp3 wav flac aac ogg m4a ape opus'],
+        ['archive', '#e8a300', 'zip rar 7z tar gz bz2 xz zst tgz iso'],
+        ['pdf', '#f04b4b', 'pdf'],
+        ['word', '#2b7cf6', 'doc docx odt rtf wps'],
+        ['excel', '#14a05a', 'xls xlsx csv ods et'],
+        ['ppt', '#f06a35', 'ppt pptx odp dps'],
+        ['apk', '#3fbf6f', 'apk ipa exe msi deb rpm appimage dmg'],
+        ['code', '#5a6b85', 'txt md json js ts py c cpp h java go rs sh html css xml yml yaml log ini conf'],
+    ];
     function kindOf(name) {
         const e = extOf(name);
-        if (IMG_EXT.includes(e)) return 'image';
-        if (VID_EXT.includes(e)) return 'video';
-        if (AUD_EXT.includes(e)) return 'audio';
-        if (ARC_EXT.includes(e)) return 'archive';
-        return 'file';
+        for (const [kind, color, exts] of KINDS) if (exts.split(' ').includes(e)) return { kind, color, ext: e };
+        return { kind: 'file', color: '#8a96a8', ext: e };
     }
-    const KIND_ICON = { image: '🖼️', video: '🎬', audio: '🎵', archive: '🗜️', file: '📄' };
-    function esc(s) {
-        return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    function fileIcon(name) {
+        const k = kindOf(name);
+        const label = esc((k.ext || 'file').slice(0, 4).toUpperCase());
+        return `<svg viewBox="0 0 40 48" class="qq-fc-svg"><path d="M4 0h22l14 14v30a4 4 0 0 1-4 4H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4z" fill="${k.color}"/>` +
+            `<path d="M26 0l14 14H30a4 4 0 0 1-4-4z" fill="#fff" fill-opacity=".45"/>` +
+            `<text x="20" y="38" text-anchor="middle" font-size="${label.length > 3 ? 8.5 : 10}" font-weight="700" fill="#fff" font-family="system-ui,sans-serif">${label}</text></svg>`;
+    }
+    const FOLDER_ICON = '<svg viewBox="0 0 48 40" class="qq-fc-svg"><path d="M0 5a5 5 0 0 1 5-5h12l5 5h21a5 5 0 0 1 5 5v25a5 5 0 0 1-5 5H5a5 5 0 0 1-5-5z" fill="#f7b928"/>' +
+        '<path d="M0 12a4 4 0 0 1 4-4h40a4 4 0 0 1 4 4v23a5 5 0 0 1-5 5H5a5 5 0 0 1-5-5z" fill="#ffcf4a"/></svg>';
+    const BOLT = '<svg viewBox="0 0 16 16" class="qq-fc-bolt"><path d="M9.2 1 3 9h4.3L6.6 15 13 7H8.7z" fill="currentColor"/></svg>';
+
+    // ---------- 主题 ----------
+    function parseRgb(s) { const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(s || ''); return m && (m[4] === undefined || +m[4] > 0.5) ? [+m[1], +m[2], +m[3]] : null; }
+    function syncTheme(el) {
+        let rgb = null;
+        for (let n = el; n && !rgb; n = n.parentElement) rgb = parseRgb(getComputedStyle(n).backgroundColor);
+        const dark = rgb ? (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) < 128 : matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.classList.toggle('qq-fc-dark', dark);
     }
 
     // ---------- 样式 ----------
@@ -75,257 +92,356 @@
         const st = document.createElement('style');
         st.id = 'qq-fc-style';
         st.textContent = `
-.qq-fc-card{display:flex;gap:12px;align-items:center;margin:8px 0;padding:12px 14px;width:306px;max-width:78vw;
-  border-radius:12px;background:#fff;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.08);
-  transition:background .15s,box-shadow .15s,transform .1s}
-.qq-fc-card:hover{background:#f6f9fc;box-shadow:0 4px 14px rgba(0,0,0,.12)}
-.qq-fc-card:active{transform:scale(.99)}
-.qq-fc-cover{width:54px;height:54px;border-radius:10px;flex:0 0 54px;position:relative;overflow:hidden;
-  background:linear-gradient(135deg,#37c0ff,#0a86e0);display:flex;align-items:center;justify-content:center;
-  color:#fff;font-size:24px}
-.qq-fc-cover img{width:100%;height:100%;object-fit:cover;display:block}
-.qq-fc-bolt{position:absolute;right:-3px;bottom:-3px;width:19px;height:19px;border-radius:50%;
-  background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;line-height:1;
-  box-shadow:0 1px 3px rgba(0,0,0,.25)}
-.qq-fc-body{flex:1;min-width:0}
-.qq-fc-title{font-size:14px;font-weight:600;color:#1a1a1a;line-height:1.35;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap}
-.qq-fc-sub{font-size:12px;color:#9aa0a6;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.qq-fc-tag{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#0a86e0;
-  background:#e8f4fe;border-radius:4px;padding:1px 6px;margin-top:6px}
+:root{--qfc-bg:#fff;--qfc-bg2:#f5f6f8;--qfc-hover:#f2f3f5;--qfc-line:rgba(0,0,0,.07);--qfc-text:#1f2329;
+  --qfc-text2:#8a8f99;--qfc-brand:#0099ff;--qfc-brand-hover:#0088e6;--qfc-brand-soft:rgba(0,153,255,.1);
+  --qfc-danger:#f04b4b;--qfc-shadow:0 1px 2px rgba(0,0,0,.06);--qfc-mask:rgba(0,0,0,.36)}
+:root.qq-fc-dark{--qfc-bg:#2b2b2d;--qfc-bg2:#1f1f21;--qfc-hover:#353538;--qfc-line:rgba(255,255,255,.08);
+  --qfc-text:#e8e9eb;--qfc-text2:#8d9099;--qfc-brand:#2ea6ff;--qfc-brand-hover:#4cb3ff;--qfc-brand-soft:rgba(46,166,255,.14);
+  --qfc-shadow:none;--qfc-mask:rgba(0,0,0,.55)}
+[data-qq-fc-hidden]{display:none!important}
+.qq-fc-svg{display:block;width:100%;height:100%}
+.qq-fc-bolt{width:12px;height:12px;flex:0 0 auto}
 
-.qq-fc-mask{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2147483646;
-  display:flex;align-items:center;justify-content:center;animation:qq-fc-fade .12s ease-out}
-.qq-fc-modal{position:relative;width:min(620px,92vw);max-height:86vh;background:#fff;border-radius:16px;
-  display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 48px rgba(0,0,0,.35);
-  font-family:inherit;color:#1a1a1a;animation:qq-fc-pop .16s ease-out}
-.qq-fc-mhead{padding:18px 20px 13px;border-bottom:1px solid #f0f0f0}
-.qq-fc-mtitle{font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px;padding-right:30px}
-.qq-fc-mtitle .qq-fc-mtag{font-size:11px;color:#0a86e0;background:#e8f4fe;border-radius:4px;padding:1px 6px;
-  font-weight:500;flex:0 0 auto}
-.qq-fc-mtitle .qq-fc-mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.qq-fc-msub{font-size:12px;color:#9aa0a6;margin-top:7px}
-.qq-fc-mclose{position:absolute;top:15px;right:18px;width:26px;height:26px;border-radius:50%;cursor:pointer;
-  color:#9aa0a6;font-size:20px;line-height:26px;text-align:center;transition:background .15s}
-.qq-fc-mclose:hover{background:#f0f0f0;color:#333}
-.qq-fc-mbody{flex:1;overflow-y:auto;padding:16px 20px}
-.qq-fc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:12px}
-.qq-fc-item{border:1px solid #f0f0f0;border-radius:10px;overflow:hidden;background:#fafafa;
-  transition:box-shadow .15s,border-color .15s}
-.qq-fc-item:hover{border-color:#dcdfe6;box-shadow:0 2px 8px rgba(0,0,0,.08)}
-.qq-fc-thumb{position:relative;width:100%;height:80px;background:#eef1f4;display:flex;align-items:center;
-  justify-content:center;font-size:28px;overflow:hidden}
-.qq-fc-thumb::before{content:'';position:absolute;inset:0;
-  background:linear-gradient(90deg,#eef1f4 25%,#f7f9fb 50%,#eef1f4 75%);background-size:200% 100%;
-  animation:qq-fc-shimmer 1.2s linear infinite}
-.qq-fc-thumb.loaded::before{display:none}
-.qq-fc-thumb img{position:relative;width:100%;height:100%;object-fit:cover;display:block}
-.qq-fc-thumb .qq-fc-fallback{position:relative;font-size:28px}
-.qq-fc-iname{font-size:11px;color:#333;padding:6px 8px 1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.qq-fc-isize{font-size:10px;color:#aaa;padding:0 8px 7px}
-.qq-fc-mfoot{padding:13px 20px 18px;border-top:1px solid #f0f0f0}
-.qq-fc-dlbtn{width:100%;padding:11px;border:none;border-radius:10px;background:#0a86e0;color:#fff;
-  font-size:14px;font-weight:600;cursor:pointer;transition:background .15s}
-.qq-fc-dlbtn:hover:not(:disabled){background:#0a78c8}
-.qq-fc-dlbtn:disabled{background:#bcd8ee;cursor:default}
-.qq-fc-prog{margin-top:12px;display:none}
-.qq-fc-prog.on{display:block}
-.qq-fc-bar{height:6px;background:#eef1f4;border-radius:3px;overflow:hidden}
-.qq-fc-barfill{height:100%;width:0;background:linear-gradient(90deg,#37c0ff,#0a86e0);border-radius:3px;
-  transition:width .2s ease-out}
-.qq-fc-pinfo{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#8a8f99;
-  margin-top:7px;gap:12px}
-.qq-fc-pfile{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-.qq-fc-pstat{flex:0 0 auto;font-variant-numeric:tabular-nums}
-.qq-fc-loc{font-size:11px;color:#9aa0a6;margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.qq-fc-loading{padding:46px;text-align:center;color:#9aa0a6;font-size:13px}
-@keyframes qq-fc-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
-@keyframes qq-fc-fade{from{opacity:0}to{opacity:1}}
-@keyframes qq-fc-pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.qq-fc-card{box-sizing:border-box;width:280px;max-width:100%;border-radius:10px;background:var(--qfc-bg);
+  box-shadow:var(--qfc-shadow);cursor:pointer;user-select:none;overflow:hidden;position:relative;
+  font-size:14px;color:var(--qfc-text);transition:background-color .12s;text-align:left}
+.qq-fc-card:hover{background:var(--qfc-hover)}
+.qq-fc-card.qq-fc-standalone{margin:4px 0}
+.qq-fc-main{display:flex;gap:12px;align-items:center;padding:12px 12px 11px 14px}
+.qq-fc-info{flex:1;min-width:0}
+.qq-fc-title{line-height:20px;max-height:40px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;word-break:break-all}
+.qq-fc-sub{font-size:12px;line-height:16px;color:var(--qfc-text2);margin-top:4px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.qq-fc-icon{width:42px;height:46px;flex:0 0 42px;display:flex;align-items:center;justify-content:center}
+.qq-fc-cover{width:46px;height:46px;flex:0 0 46px;border-radius:6px;overflow:hidden;background:var(--qfc-bg2)}
+.qq-fc-cover img{width:100%;height:100%;object-fit:cover;display:block}
+.qq-fc-foot{display:flex;align-items:center;gap:4px;border-top:1px solid var(--qfc-line);margin:0 12px 0 14px;
+  padding:6px 0 7px;font-size:12px;line-height:16px;color:var(--qfc-text2)}
+.qq-fc-foot .qq-fc-bolt{color:var(--qfc-brand)}
+.qq-fc-foot .qq-fc-state{margin-left:auto;white-space:nowrap}
+.qq-fc-foot .qq-fc-state.ok{color:var(--qfc-brand)}
+.qq-fc-foot .qq-fc-state.bad{color:var(--qfc-danger)}
+.qq-fc-card.expired .qq-fc-main{opacity:.55}
+.qq-fc-cbar{position:absolute;left:0;bottom:0;height:2px;background:var(--qfc-brand);width:0;transition:width .25s}
+
+.qq-fc-mask{position:fixed;inset:0;background:var(--qfc-mask);z-index:2147483646;display:flex;
+  align-items:center;justify-content:center;animation:qq-fc-fade .12s ease-out}
+.qq-fc-modal{width:min(500px,calc(100vw - 48px));max-height:min(620px,calc(100vh - 48px));background:var(--qfc-bg);
+  color:var(--qfc-text);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;font-size:14px;
+  box-shadow:0 12px 40px rgba(0,0,0,.25);animation:qq-fc-pop .15s ease-out}
+.qq-fc-head{display:flex;align-items:center;gap:12px;padding:18px 16px 14px 20px}
+.qq-fc-head .qq-fc-icon{width:38px;height:42px;flex-basis:38px}
+.qq-fc-htext{flex:1;min-width:0}
+.qq-fc-htitle{font-size:15px;font-weight:600;line-height:21px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qq-fc-hsub{font-size:12px;color:var(--qfc-text2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qq-fc-x{width:28px;height:28px;flex:0 0 28px;border-radius:6px;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;color:var(--qfc-text2);align-self:flex-start}
+.qq-fc-x:hover{background:var(--qfc-hover);color:var(--qfc-text)}
+.qq-fc-list{flex:1;overflow-y:auto;padding:0 8px;border-top:1px solid var(--qfc-line);border-bottom:1px solid var(--qfc-line)}
+.qq-fc-row{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:8px}
+.qq-fc-row:hover{background:var(--qfc-hover)}
+.qq-fc-row .qq-fc-icon,.qq-fc-row .qq-fc-cover{width:36px;height:36px;flex:0 0 36px}
+.qq-fc-row .qq-fc-icon{height:40px}
+.qq-fc-rname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.qq-fc-rsize{font-size:12px;color:var(--qfc-text2);white-space:nowrap}
+.qq-fc-empty{padding:48px 20px;text-align:center;color:var(--qfc-text2);font-size:13px}
+.qq-fc-foot2{padding:12px 16px 16px 20px}
+.qq-fc-status{display:flex;gap:12px;font-size:12px;color:var(--qfc-text2);line-height:16px;margin-bottom:10px}
+.qq-fc-status span:first-child{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qq-fc-status span:last-child{font-variant-numeric:tabular-nums;white-space:nowrap}
+.qq-fc-status .bad{color:var(--qfc-danger)}
+.qq-fc-bar{height:4px;border-radius:2px;background:var(--qfc-bg2);overflow:hidden;margin:-4px 0 10px}
+.qq-fc-bar i{display:block;height:100%;width:0;background:var(--qfc-brand);border-radius:2px;transition:width .25s}
+.qq-fc-btns{display:flex;justify-content:flex-end;gap:10px}
+.qq-fc-btn{height:32px;padding:0 16px;border-radius:6px;border:1px solid var(--qfc-line);background:var(--qfc-bg);
+  color:var(--qfc-text);font:inherit;font-size:13px;cursor:pointer}
+.qq-fc-btn:hover{background:var(--qfc-hover)}
+.qq-fc-btn.primary{background:var(--qfc-brand);border-color:transparent;color:#fff}
+.qq-fc-btn.primary:hover{background:var(--qfc-brand-hover)}
+.qq-fc-btn:disabled{opacity:.5;cursor:default}
+.qq-fc-spin{width:22px;height:22px;margin:0 auto 12px;border-radius:50%;border:2px solid var(--qfc-brand-soft);
+  border-top-color:var(--qfc-brand);animation:qq-fc-rot .8s linear infinite}
+@keyframes qq-fc-rot{to{transform:rotate(360deg)}}
+@keyframes qq-fc-fade{from{opacity:0}}
+@keyframes qq-fc-pop{from{opacity:0;transform:scale(.97)}}
 `;
         document.head.appendChild(st);
     }
 
-    // 缩略图 <img>：加载完成后去掉骨架屏，失败则回退成图标
-    function thumbImg(url, kind) {
-        const icon = KIND_ICON[kind] || '📄';
-        return `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(url)}" alt=""
-            onload="this.parentElement.classList.add('loaded')"
-            onerror="this.outerHTML='<span class=\\'qq-fc-fallback\\'>${icon}</span>';this.parentElement.classList.add('loaded')">`;
+    // 图片加载失败就换回文件图标
+    function wireImgs(root) {
+        root.querySelectorAll('img[data-fallback]').forEach(img => {
+            img.addEventListener('error', () => {
+                const box = img.parentElement;
+                box.className = 'qq-fc-icon';
+                box.innerHTML = fileIcon(img.dataset.fallback);
+            }, { once: true });
+        });
     }
+    const coverHtml = (url, name) =>
+        `<div class="qq-fc-cover"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(url)}" data-fallback="${esc(name || 'x.jpg')}"></div>`;
 
     // ---------- 卡片 ----------
-    function makeCard(code) {
-        ensureStyle();
-        const card = document.createElement('div');
-        card.className = 'qq-fc-card';
-        card.dataset.code = code;
+    function cardState(code) {
+        const p = progress.get(code);
+        const m = metas.get(code);
+        if (p && p.phase === 'downloading') return [`下载中 ${p.total ? Math.floor(p.received / p.total * 100) : 0}%`, ''];
+        if (p && p.phase === 'done') return ['已下载', 'ok'];
+        if (p && p.phase === 'error') return ['下载失败', 'bad'];
+        if (m && m.invalid) return ['已失效', 'bad'];
+        return [m ? fmtLeft(m.expire) : '', ''];
+    }
+
+    function renderCard(card) {
+        const code = card.dataset.code;
+        const m = metas.get(code);
+        let icon, title, sub;
+        if (!m) {
+            icon = `<div class="qq-fc-icon">${FOLDER_ICON}</div>`;
+            title = 'QQ闪传文件';
+            sub = '正在获取文件信息…';
+        } else if (m.invalid || m.failed) {
+            icon = `<div class="qq-fc-icon">${FOLDER_ICON}</div>`;
+            title = 'QQ闪传文件';
+            sub = m.invalid ? '闪传已失效或链接无效' : '获取文件信息失败，点击重试';
+        } else {
+            const single = m.count === 1 && m.single;
+            title = m.title || single || 'QQ闪传文件';
+            icon = m.cover ? coverHtml(m.cover, single) :
+                `<div class="qq-fc-icon">${single ? fileIcon(single) : FOLDER_ICON}</div>`;
+            sub = [m.count > 1 ? `${m.count} 个文件` : '', m.total ? fmtSize(m.total) : '', m.sender ? `来自 ${m.sender}` : '']
+                .filter(Boolean).join(' · ');
+        }
+        const [state, cls] = cardState(code);
+        const p = progress.get(code);
+        const pct = p && p.phase === 'downloading' && p.total ? p.received / p.total * 100 : 0;
+        card.classList.toggle('expired', !!(m && (m.invalid || (m.expire && m.expire < Date.now()))));
         card.innerHTML =
-            `<div class="qq-fc-cover">📁<span class="qq-fc-bolt">⚡</span></div>` +
-            `<div class="qq-fc-body"><div class="qq-fc-title">QQ闪传文件</div>` +
-            `<div class="qq-fc-sub">qfile.qq.com/q/${esc(code)}</div>` +
-            `<div class="qq-fc-tag">⚡ QQ闪传 · 点击查看</div></div>`;
-        card.addEventListener('click', () => { openQ.push(code); showLoading(code); });
-        cardByCode.set(code, card);
-        pending.add(code);
+            `<div class="qq-fc-main"><div class="qq-fc-info"><div class="qq-fc-title">${esc(title)}</div>` +
+            `<div class="qq-fc-sub">${esc(sub)}</div></div>${icon}</div>` +
+            `<div class="qq-fc-foot">${BOLT}<span>QQ闪传</span><span class="qq-fc-state ${cls}">${esc(state)}</span></div>` +
+            (pct ? `<div class="qq-fc-cbar" style="width:${pct.toFixed(1)}%"></div>` : '');
+        card.title = `https://qfile.qq.com/q/${code}`;
+        wireImgs(card);
+    }
+
+    function makeCard(code, standalone) {
+        const card = document.createElement('div');
+        card.className = 'qq-fc-card' + (standalone ? ' qq-fc-standalone' : '');
+        card.dataset.code = code;
+        card.addEventListener('click', e => {
+            e.stopPropagation();
+            const m = metas.get(code);
+            if (m && m.failed) { metas.delete(code); q.meta.add(code); renderCards(code); return; }
+            openModal(code);
+        });
+        renderCard(card);
+        if (!metas.has(code)) q.meta.add(code);
         return card;
     }
 
-    function enrich(code, meta) {
-        const card = cardByCode.get(code);
-        if (!card || !meta) return;
-        pending.delete(code);
-        const title = card.querySelector('.qq-fc-title');
-        const sub = card.querySelector('.qq-fc-sub');
-        const cover = card.querySelector('.qq-fc-cover');
-        if (title) title.textContent = meta.title || 'QQ闪传文件';
-        if (sub) {
-            const parts = [];
-            if (meta.count) parts.push(meta.count + ' 个文件');
-            if (meta.total) parts.push(fmtSize(meta.total));
-            if (meta.left_time) parts.push(fmtLeft(meta.left_time));
-            sub.textContent = parts.length ? parts.join(' · ') : 'qfile.qq.com/q/' + code;
+    function renderCards(code) {
+        for (const e of entries.values()) if (e.code === code) renderCard(e.card);
+    }
+
+    // 文本节点 -> 卡片挂在哪：优先 QQ 的消息气泡，找不到退回按类名猜
+    function locate(textNode) {
+        const host = textNode.parentElement;
+        const bubble = host.closest(BUBBLE_SEL);
+        if (bubble) {
+            const rest = (bubble.textContent || '').replace(/https?:\/\/qfile\.qq\.com\/q\/[A-Za-z0-9_-]+\S*/g, '').trim();
+            return { anchor: bubble, hide: rest.length < HIDE_IF_REST_UNDER };
         }
-        // 有封面缩略图就换成图片（手机 QQ 会显示首图预览）
-        if (cover && meta.cover) {
-            cover.innerHTML = thumbImg(meta.cover, 'image') + '<span class="qq-fc-bolt">⚡</span>';
+        let anchor = host;
+        for (let i = 0; i < 6 && anchor.parentElement; i++) {
+            const p = anchor.parentElement;
+            anchor = p;
+            if (/message|msg|bubble|content|text/i.test(String(p.className || ''))) break;
         }
+        return { anchor, hide: false };
+    }
+
+    function dropEntry(anchor, e) {
+        e.card.remove();
+        if (e.hidden) delete anchor.dataset.qqFcHidden;
+        entries.delete(anchor);
     }
 
     function scan() {
         if (!document.body) return;
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        const targets = [];
-        let node;
-        while ((node = walker.nextNode())) {
-            const m = node.nodeValue && node.nodeValue.match(RE);
-            if (!m) continue;
-            const host = node.parentElement;
-            if (!host || done.has(host) || host.closest('.qq-fc-card') || host.closest(SKIP_SEL)) continue;
-            done.add(host);
-            targets.push({ code: m[1], host });
-            if (targets.length >= 20) break;
+        // 先核对已有卡片：节点被移除或被 Vue 复用成别的消息时撤掉
+        for (const [anchor, e] of entries) {
+            const m = anchor.isConnected && e.card.isConnected && RE.exec(anchor.textContent || '');
+            if (!m || m[1] !== e.code) dropEntry(anchor, e);
         }
-        for (const t of targets) {
-            let anchor = t.host;
-            for (let i = 0; i < 6 && anchor.parentElement; i++) {
-                const p = anchor.parentElement;
-                if (p.className && /message|msg|bubble|content|text/i.test(String(p.className))) { anchor = p; break; }
-                anchor = p;
-            }
-            if (anchor.parentElement && anchor.parentElement !== document.body &&
-                !anchor.nextElementSibling?.classList?.contains('qq-fc-card'))
-                anchor.parentElement.insertBefore(makeCard(t.code), anchor.nextSibling);
-        }
-    }
-
-    // ---------- 详情弹窗 ----------
-    function showLoading(code) {
-        if (modalByCode.has(code)) return;
-        ensureStyle();
-        const mask = document.createElement('div');
-        mask.className = 'qq-fc-mask';
-        mask.innerHTML = `<div class="qq-fc-modal"><div class="qq-fc-loading">正在加载文件列表…</div></div>`;
-        mask.addEventListener('click', e => { if (e.target === mask) closeModal(code); });
-        document.body.appendChild(mask);
-        modalByCode.set(code, mask);
-    }
-
-    function closeModal(code) {
-        const mask = modalByCode.get(code);
-        if (mask) { mask.remove(); modalByCode.delete(code); }
-    }
-
-    function showDetail(code, detail) {
-        ensureStyle();
-        closeModal(code);
-        const files = detail.files || [];
-        const grid = files.map(f => {
-            const kind = kindOf(f.name);
-            const inner = kind === 'image' && f.url ? thumbImg(f.url, kind) : `<span class="qq-fc-fallback">${KIND_ICON[kind] || '📄'}</span>`;
-            return `<div class="qq-fc-item" title="${esc(f.name)}（${fmtSize(f.size)}）">
-                <div class="qq-fc-thumb loaded">${inner}</div>
-                <div class="qq-fc-iname">${esc(f.name)}</div>
-                <div class="qq-fc-isize">${fmtSize(f.size)}</div></div>`;
-        }).join('');
-        const meta = [`${detail.count || files.length} 个文件`, fmtSize(detail.total)];
-        if (detail.sender) meta.push('来自 ' + detail.sender);
-        if (detail.left_time) meta.push(fmtLeft(detail.left_time));
-        const mask = document.createElement('div');
-        mask.className = 'qq-fc-mask';
-        mask.innerHTML = `<div class="qq-fc-modal">
-            <div class="qq-fc-mhead">
-                <div class="qq-fc-mtitle"><span class="qq-fc-mtag">⚡ QQ闪传</span><span class="qq-fc-mname">${esc(detail.title || '文件')}</span></div>
-                <div class="qq-fc-msub">${esc(meta.join(' · '))}</div>
-                <div class="qq-fc-mclose">×</div>
-            </div>
-            <div class="qq-fc-mbody"><div class="qq-fc-grid">${grid || '<div class="qq-fc-loading">（空）</div>'}</div></div>
-            <div class="qq-fc-mfoot">
-                <button class="qq-fc-dlbtn">下载到本地（${fmtSize(detail.total)}）</button>
-                <div class="qq-fc-prog"><div class="qq-fc-bar"><div class="qq-fc-barfill"></div></div>
-                    <div class="qq-fc-pinfo"><span class="qq-fc-pfile"></span><span class="qq-fc-pstat"></span></div>
-                    <div class="qq-fc-loc"></div></div>
-            </div></div>`;
-        mask.querySelector('.qq-fc-mclose').addEventListener('click', () => closeModal(code));
-        mask.addEventListener('click', e => { if (e.target === mask) closeModal(code); });
-        mask.querySelector('.qq-fc-dlbtn').addEventListener('click', () => {
-            dlQ.push(code);
-            mask.querySelector('.qq-fc-prog').classList.add('on');
-            const btn = mask.querySelector('.qq-fc-dlbtn');
-            btn.disabled = true;
-            btn.textContent = '下载中…';
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+            acceptNode: n => n.nodeValue && n.nodeValue.includes('qfile.qq.com/q/') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
         });
-        document.body.appendChild(mask);
-        modalByCode.set(code, mask);
+        let node, themed = false;
+        while ((node = walker.nextNode())) {
+            const m = RE.exec(node.nodeValue);
+            const host = node.parentElement;
+            if (!m || !host || host.closest(SKIP_SEL)) continue;
+            const { anchor, hide } = locate(node);
+            if (!anchor.parentElement || anchor === document.body || entries.has(anchor)) continue;
+            if (debugOn && !debugSeen.has(m[1])) { debugSeen.add(m[1]); debugQ.push(describe(node, anchor, hide)); }
+            ensureStyle();
+            if (!themed) { syncTheme(anchor.parentElement); themed = true; }
+            const card = makeCard(m[1], !hide);
+            if (hide) anchor.dataset.qqFcHidden = '';
+            anchor.after(card);
+            entries.set(anchor, { code: m[1], card, hidden: hide });
+        }
     }
 
-    function showProgress(p) {
-        const mask = modalByCode.get(p.code);
-        if (!mask) return;
-        const fill = mask.querySelector('.qq-fc-barfill');
-        const pfile = mask.querySelector('.qq-fc-pfile');
-        const pstat = mask.querySelector('.qq-fc-pstat');
-        const loc = mask.querySelector('.qq-fc-loc');
-        const btn = mask.querySelector('.qq-fc-dlbtn');
-        if (fill) fill.style.width = (p.percent || 0) + '%';
-        if (pfile) pfile.textContent = p.file || '';
-        if (pstat) pstat.textContent = p.phase === 'done' ? '完成' :
-            p.phase === 'error' ? '失败' :
-            `${(p.percent || 0).toFixed(1)}% · ${fmtSpeed(p.speed)}`;
-        if (loc) loc.textContent = p.dir ? '保存到：' + p.dir : '';
-        if (p.phase === 'done' && btn) { btn.disabled = false; btn.textContent = '再次下载'; }
-        if (p.phase === 'error' && btn) { btn.disabled = false; btn.textContent = '重试下载'; }
+    let scheduled = false;
+    function schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(() => requestAnimationFrame(() => { scheduled = false; try { scan(); } catch (e) { console.warn('[qq-flashcard]', e); } }), 120);
+    }
+
+    // ---------- 弹窗 ----------
+    function closeModal() {
+        if (!modal) return;
+        modal.mask.remove();
+        modal = null;
+    }
+    document.addEventListener('keydown', e => { if (modal && e.key === 'Escape') { e.stopPropagation(); closeModal(); } }, true);
+
+    function openModal(code) {
+        closeModal();
+        ensureStyle();
+        syncTheme(document.body);
+        const mask = document.createElement('div');
+        mask.className = 'qq-fc-mask';
+        mask.addEventListener('mousedown', e => { if (e.target === mask) closeModal(); });
+        document.body.appendChild(mask);
+        modal = { code, mask, detail: null };
+        renderModal();
+        q.open.push(code);
+    }
+
+    const X_ICON = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
+    function renderModal() {
+        if (!modal) return;
+        const { code, mask, detail: d } = modal;
+        const m = metas.get(code) || {};
+        const p = progress.get(code);
+        const title = (d && d.title) || m.title || 'QQ闪传文件';
+        let head, body, foot = '';
+        const subOf = x => [x.count ? `${x.count} 个文件` : '', x.total ? fmtSize(x.total) : '', x.sender ? `来自 ${x.sender}` : '', fmtLeft(x.expire)]
+            .filter(Boolean).join(' · ');
+        head = `<div class="qq-fc-head"><div class="qq-fc-icon">${FOLDER_ICON}</div><div class="qq-fc-htext">` +
+            `<div class="qq-fc-htitle">${esc(title)}</div><div class="qq-fc-hsub">${esc(subOf(d || m))}</div></div>` +
+            `<div class="qq-fc-x" data-act="close">${X_ICON}</div></div>`;
+        if (!d) {
+            body = `<div class="qq-fc-empty"><div class="qq-fc-spin"></div>正在加载文件列表…</div>`;
+        } else if (d.error) {
+            body = `<div class="qq-fc-empty">${esc(d.error)}</div>`;
+            foot = `<div class="qq-fc-btns"><button class="qq-fc-btn" data-act="browse">在浏览器中打开</button></div>`;
+        } else {
+            const rows = (d.files || []).map(f =>
+                `<div class="qq-fc-row" title="${esc(f.name)}">${f.url ? coverHtml(f.url, f.name) : `<div class="qq-fc-icon">${fileIcon(f.name)}</div>`}` +
+                `<div class="qq-fc-rname">${esc(f.name)}</div><div class="qq-fc-rsize">${fmtSize(f.size)}</div></div>`).join('');
+            body = rows || '<div class="qq-fc-empty">没有文件</div>';
+            let status = `<span>保存到 ${esc(d.dir || '')}</span><span></span>`, bar = '', btns;
+            const busy = p && p.phase === 'downloading';
+            if (busy) {
+                const pct = p.total ? p.received / p.total * 100 : 0;
+                status = `<span>${esc(p.file || '准备下载…')}</span><span>${fmtSize(p.received)} / ${fmtSize(p.total)} · ${fmtSpeed(p.speed)}</span>`;
+                bar = `<div class="qq-fc-bar"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+            } else if (p && p.phase === 'done') {
+                status = `<span>已保存到 ${esc(p.dir)}</span><span></span>`;
+            } else if (p && p.phase === 'error') {
+                status = `<span class="bad">${esc(p.failed ? `${p.failed} 个文件下载失败` : (p.message || '下载失败'))}</span><span></span>`;
+            }
+            if (p && (p.phase === 'done' || p.phase === 'error')) {
+                btns = `<button class="qq-fc-btn" data-act="reveal">打开文件夹</button>` +
+                    `<button class="qq-fc-btn primary" data-act="download">${p.phase === 'error' ? '重试' : '重新下载'}</button>`;
+            } else {
+                btns = `<button class="qq-fc-btn" data-act="browse">在浏览器中打开</button>` +
+                    `<button class="qq-fc-btn primary" data-act="download"${busy ? ' disabled' : ''}>${busy ? '下载中…' : `下载全部（${fmtSize(d.total)}）`}</button>`;
+            }
+            foot = `<div class="qq-fc-status">${status}</div>${bar}<div class="qq-fc-btns">${btns}</div>`;
+        }
+        mask.innerHTML = `<div class="qq-fc-modal">${head}<div class="qq-fc-list">${body}</div>` +
+            (foot ? `<div class="qq-fc-foot2">${foot}</div>` : '') + '</div>';
+        wireImgs(mask);
+        mask.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => act(el.dataset.act, code)));
+    }
+
+    // 进度更新只改文字和进度条，不重建列表（缩略图不闪）
+    function updateModalProgress() {
+        const p = modal && progress.get(modal.code);
+        const status = modal && modal.mask.querySelector('.qq-fc-status');
+        const fill = modal && modal.mask.querySelector('.qq-fc-bar i');
+        if (!p || p.phase !== 'downloading' || !status || !fill) return renderModal();
+        status.children[0].textContent = p.file || '准备下载…';
+        status.children[1].textContent = `${fmtSize(p.received)} / ${fmtSize(p.total)} · ${fmtSpeed(p.speed)}`;
+        fill.style.width = (p.total ? p.received / p.total * 100 : 0).toFixed(1) + '%';
+    }
+
+    function act(what, code) {
+        if (what === 'close') return closeModal();
+        if (what === 'reveal') return q.reveal.push(code);
+        if (what === 'browse') return q.reveal.push('browse:' + code);
+        if (what === 'download') {
+            progress.set(code, { code, phase: 'downloading', received: 0, total: 0, speed: 0 });
+            q.download.push(code);
+            renderModal();
+            renderCards(code);
+        }
+    }
+
+    // ---------- 调试 ----------
+    function describe(node, anchor, hide) {
+        const chain = [];
+        for (let el = node.parentElement, i = 0; el && i < 10; el = el.parentElement, i++)
+            chain.push(el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.') : '') + (el === anchor ? '  <= anchor' + (hide ? '(hidden)' : '') : ''));
+        return { text: (anchor.textContent || '').trim().slice(0, 160), chain };
     }
 
     // ---------- 与主进程的接口 ----------
-    window.__qqFlashcardPoll = () => ({
-        openReq: openQ.splice(0),
-        downloadReq: dlQ.splice(0),
-        pending: [...pending],
-    });
-    window.__qqFlashcardEnrich = (list) => { for (const m of list || []) if (m && m.code) enrich(m.code, m); };
-    window.__qqFlashcardShowDetail = (code, detail) => showDetail(code, detail);
-    window.__qqFlashcardProgress = (p) => { if (p && p.code) showProgress(p); };
-    window.__qqFlashcardDebug = () => {
-        const out = [];
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-            const m = node.nodeValue && node.nodeValue.match(RE);
-            if (!m) continue;
-            const chain = [];
-            let el = node.parentElement;
-            for (let i = 0; i < 10 && el; i++) {
-                chain.push(el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).trim().split(/\s+/).slice(0, 3).join('.') : ''));
-                el = el.parentElement;
-            }
-            out.push({ code: m[1], text: (node.nodeValue || '').trim().slice(0, 100), chain });
-            if (out.length >= 3) break;
-        }
+    window.__qqFlashcardPoll = () => {
+        const reveal = q.reveal.splice(0);
+        const out = {
+            meta: [...q.meta], open: q.open.splice(0), download: q.download.splice(0),
+            reveal: reveal.filter(x => !x.startsWith('browse:')),
+            browse: reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
+            debug: debugQ.splice(0),
+        };
+        q.meta.clear();
         return out;
     };
+    window.__qqFlashcardEnrich = meta => {
+        if (!meta || !meta.code) return;
+        metas.set(meta.code, meta);
+        renderCards(meta.code);
+        if (modal && modal.code === meta.code && !modal.detail) renderModal();
+    };
+    window.__qqFlashcardShowDetail = (code, detail) => {
+        if (!modal || modal.code !== code) return;
+        modal.detail = detail;
+        if (!detail.error && !metas.has(code)) metas.set(code, { ...detail, files: undefined });
+        renderModal();
+    };
+    window.__qqFlashcardProgress = p => {
+        if (!p || !p.code) return;
+        const prev = progress.get(p.code);
+        progress.set(p.code, p);
+        if (modal && modal.code === p.code) {
+            if (prev && prev.phase === p.phase && p.phase === 'downloading') updateModalProgress();
+            else renderModal();
+        }
+        renderCards(p.code);
+    };
+    window.__qqFlashcardDebugOn = () => { debugOn = true; schedule(); };
 
-    scan();
-    new MutationObserver(() => scan()).observe(document.documentElement, { childList: true, subtree: true });
-    window.__qqFlashcardScan = scan;
+    new MutationObserver(records => {
+        for (const r of records) if (r.addedNodes.length || r.type === 'characterData') { schedule(); return; }
+    }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    schedule();
 })();

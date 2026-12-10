@@ -55,6 +55,12 @@
 
   https://github.com/user-attachments/assets/5b993fe9-9b7f-4acb-bbd8-fef20a83207a
 
+- 闪传
+
+  Linux QQ 没有闪传消息的组件，别人发来的闪传只是一段 `qfile.qq.com/q/...` 链接。
+
+  修复后链接变成文件卡片，点开能看文件列表（图片带缩略图）、一键下载到「下载」目录。可以用 `QQ_FLASHCARD_DISABLE=1` 关闭。见 [docs/闪传卡片渲染.md](docs/闪传卡片渲染.md)。
+
 - 语音延迟
 
   语音通话时对方要 3 秒多才能听到你说话：QQ 的语音引擎打开麦克风时不指定缓冲大小，PipeWire / PulseAudio 默认按 2 秒一块交付录音，再加上编码和网络延迟，就是 3 秒多。
