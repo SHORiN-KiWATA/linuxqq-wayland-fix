@@ -10,6 +10,7 @@
     const SKIP = ['--pic', '--file', '--ptt', '--video', '--audio', '--voice', 'ark-element', 'markdown-element',
         'personalization-bubble', 'qq-fc-card'];
     const done = new WeakSet();
+    let seq = 0;
     const cfg = (typeof window !== 'undefined' && window.__qqLinkCardConfig) || {};
     let warned = false;
     const warn = e => { if (!warned) { warned = true; try { console.log(TAG, '异常:', e && e.message || e); } catch (x) {} } };
@@ -113,12 +114,15 @@ html[data-qq-linkcard-native="off"] .msg-content-container .link-info__area{disp
                 if (!data.desc) desc.style.display = 'none';
             } catch (e) { warn(e); }
         };
-        window.__qqLinkCardDeliver = window.__qqLinkCardDeliver || ((u, d) => {
-            const hit = (window.__qqLinkCardWait || {})[u];
-            if (hit) hit(d);
+        window.__qqLinkCardDeliver = window.__qqLinkCardDeliver || ((token, d) => {
+            const hit = (window.__qqLinkCardWait || {})[token];
+            if (hit) { hit(d); delete window.__qqLinkCardWait[token]; }
         });
-        (window.__qqLinkCardWait = window.__qqLinkCardWait || {})[url] = deliver;
-        try { console.log('[qq-linkcard-req] ' + url); } catch (e) { warn(e); }
+        const token = 'lc' + (++seq) + '-' + Math.random().toString(36).slice(2, 8);
+        (window.__qqLinkCardWait = window.__qqLinkCardWait || {})[token] = deliver;
+        try { console.log('[qq-linkcard-req] ' + token + ' ' + url); } catch (e) { warn(e); }
+        // 十秒还没回来就先用兜底图标，别一直空着
+        setTimeout(() => { try { if (icon.isConnected && !icon.src) fallbackIcon(); } catch (e) {} }, 10000);
         if (!desc.textContent) desc.style.display = 'none';
         return card;
     }
