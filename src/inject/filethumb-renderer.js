@@ -16,7 +16,8 @@
 // 缩略图不一定在：内核只在某些情况下（自动下载设置、机器人框架替你下载等）预先下载它。
 // 读不出来、而且卡片真的出现在屏幕上时，让主进程调内核的 downloadRichMedia（thumbSize 750）下载
 // （对图片文件这其实就是原图，所以只下看得见的，滚动经过的不下）；下载期间保持普通卡片，
-// 主进程确认下载完再通知这里读一次。
+// 主进程确认下载完再通知这里读一次；下载失败或超时会通知 __qqfixFileThumbFail，隔 5、10 秒再试，
+// 一共最多请求 3 次。
 // 卡片对应哪条消息从 Vue 组件的 props.msgElement 读；节点被复用给别的消息时会重新核对。
 (() => {
     if (window.__qqfixFileThumb) return;
@@ -24,9 +25,13 @@
 
     const SELECTOR = '.file-element';
     const MAX = 324, MIN_W = 130, MIN_H = 140;   // 和 QQ 自己的图片预览一样
+    const MAX_SIZE = 10 << 20;      // 超过这个大小的文件不自动下（主进程也是这个上限）
+    const TRIES = 3, RETRY_MS = 5000;
+    const POLL_MAX = 20;            // 主进程每次最多处理这么多个请求
     const owners = new WeakMap();   // .file-element -> {c: 文件组件, rec: 所在消息的 msgRecord}
     const dlQueue = [];             // 要下载缩略图的 {msgId, chatType, peerUid, elementId, thumb, size}
-    const requested = new Set();    // 已请求下载的缩略图路径
+    const requested = new Set();    // 已请求、主进程还没回话的缩略图路径
+    const tries = new Map();        // 缩略图路径 -> {n: 请求过几次, next: 失败后多久才能再请求}
     const visible = new WeakSet();  // 出现在屏幕上的卡片
     const watched = new WeakSet();
     const io = new IntersectionObserver(entries => {
@@ -82,10 +87,16 @@
         if (requested.has(thumb)) return;
         const me = o.c.props.msgElement, rec = o.rec;
         if (!rec || !me || !me.elementId) return;
-        requested.add(thumb);
         const fe = me.fileElement || {};
+        const size = Number(fe.fileSize || 0);
+        if (size > MAX_SIZE) return;
+        const t = tries.get(thumb) || { n: 0, next: 0 };
+        if (t.n >= TRIES || Date.now() < t.next) return;
+        t.n++;
+        tries.set(thumb, t);
+        requested.add(thumb);
         dlQueue.push({ msgId: String(rec.msgId), chatType: rec.chatType, peerUid: String(rec.peerUid),
-            elementId: String(me.elementId), thumb, size: Number(fe.fileSize || 0), md5: String(fe.fileMd5 || '') });
+            elementId: String(me.elementId), thumb, size, md5: String(fe.fileMd5 || '') });
     }
 
     // 读缩略图的尺寸；读不出来就是还没下载好
@@ -186,10 +197,27 @@ ${SELECTOR}[data-qqfix-pic] .file-status-mask{background:transparent!important}
         pending = true;
         requestAnimationFrame(scan);
     }
-    window.__qqfixFileThumbPoll = () => dlQueue.splice(0);
-    window.__qqfixFileThumbReady = thumb => { sizes.delete(thumb); schedule(); };
+    window.__qqfixFileThumbPoll = () => dlQueue.splice(0, POLL_MAX);
+    window.__qqfixFileThumbReady = thumb => { requested.delete(thumb); sizes.delete(thumb); schedule(); };
+    window.__qqfixFileThumbFail = thumb => {
+        requested.delete(thumb);
+        sizes.delete(thumb);   // 重新读一次：QQ 自己可能已经下好了
+        const t = tries.get(thumb);
+        if (t && t.n < TRIES) {
+            t.next = Date.now() + RETRY_MS * t.n;
+            setTimeout(schedule, RETRY_MS * t.n + 50);
+        }
+        schedule();
+    };
 
-    new MutationObserver(() => { if (document.querySelector(SELECTOR)) schedule(); })
-        .observe(document.documentElement, { childList: true, subtree: true });
+    // QQ 下载完把 .normal-file 换成它自己的预览时，可能只改 class 不换节点，也要重新扫描去掉属性
+    new MutationObserver(list => {
+        let tree = false;
+        for (const m of list) {
+            if (m.type !== 'attributes') tree = true;
+            else if (m.target.matches(SELECTOR)) return schedule();
+        }
+        if (tree && document.querySelector(SELECTOR)) schedule();
+    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     scan();
 })();
