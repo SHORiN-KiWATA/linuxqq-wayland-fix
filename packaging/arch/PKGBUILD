@@ -12,8 +12,7 @@ depends=('glibc' 'glib2' 'libx11' 'wayland' 'linuxqq')
 makedepends=('libpulse' 'libpipewire' 'pkgconf')
 conflicts=('linuxqq-clipsync' 'linuxqq-wayland-fix-git')
 options=('!debug')
-optdepends=('xdg-desktop-portal: 屏幕录制（需要合成器对应的后端）'
-            'wl-clipboard: 闪传里的图片复制到系统剪贴板')
+optdepends=('xdg-desktop-portal: 屏幕录制（需要合成器对应的后端）')
 
 _root="$startdir/../.."
 

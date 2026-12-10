@@ -25,6 +25,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 const { spawn } = require('node:child_process');
 
 const TAG = '[qq-flashcard]';
@@ -286,8 +287,26 @@ async function downloadFiles(code, wc) {
 const COPY_MAX = 50 << 20;
 
 // 放到系统剪贴板。QQ 主进程里 Electron 的 clipboard 写进去的内容实测只有 QQ 自己粘贴得到，
-// 别的程序看不到，所以有 wl-copy（wl-clipboard）就交给它直接放到 Wayland 剪贴板上；
-// 没有或失败才退回 Electron 的 clipboard。
+// 别的程序看不到。所以依次尝试：
+//   1. libqq-clipbridge.so（剪贴板修复）在本进程里开的 socket，用 data-control 放到 Wayland 剪贴板；
+//   2. wl-copy（剪贴板修复没启用时，比如 KDE 上默认关闭）；
+//   3. Electron 的 clipboard（至少 QQ 里能粘贴）。
+function bridgeCopy(data, mime) {
+    const rt = process.env.XDG_RUNTIME_DIR;
+    const sock = rt && path.join(rt, 'linuxqq-wayland-fix', `clip-${process.pid}.sock`);
+    if (!sock || !fs.existsSync(sock)) return Promise.resolve(false);
+    return new Promise(resolve => {
+        let reply = '';
+        const c = net.connect(sock);
+        const done = ok => { c.destroy(); resolve(ok); };
+        c.setTimeout(5000, () => done(false));
+        c.on('error', () => done(false));
+        c.on('data', d => { reply += d; });
+        c.on('end', () => done(reply.startsWith('ok')));
+        c.on('connect', () => { c.write(mime + '\n'); c.end(data); });
+    });
+}
+
 function wlCopy(data, mime) {
     if (!process.env.WAYLAND_DISPLAY) return Promise.resolve(false);
     return new Promise(resolve => {
@@ -304,8 +323,15 @@ function wlCopy(data, mime) {
     });
 }
 
+async function systemCopy(data, mime) {
+    if (await bridgeCopy(data, mime)) return true;
+    if (await wlCopy(data, mime)) return true;
+    log('剪贴板修复和 wl-copy 都用不了，只能用 Electron 的剪贴板（别的程序可能粘贴不到）');
+    return false;
+}
+
 async function copyText(text) {
-    if (!await wlCopy(Buffer.from(text), 'text/plain;charset=utf-8')) clipboard.writeText(text);
+    if (!await systemCopy(Buffer.from(text), 'text/plain;charset=utf-8')) clipboard.writeText(text);
 }
 
 async function fileAction(wc, a) {
@@ -326,9 +352,9 @@ async function fileAction(wc, a) {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const img = nativeImage.createFromBuffer(Buffer.from(await res.arrayBuffer()));
             if (img.isEmpty()) throw new Error('这种图片格式不能复制，请用「另存为」');
-            if (!await wlCopy(img.toPNG(), 'image/png')) {
+            if (!await systemCopy(img.toPNG(), 'image/png')) {
                 clipboard.writeImage(img);
-                return toast('已复制图片（只能在 QQ 里粘贴，装上 wl-clipboard 才能粘贴到其它程序）');
+                return toast('已复制图片（可能只能在 QQ 里粘贴）');
             }
             return toast('已复制图片');
         }
