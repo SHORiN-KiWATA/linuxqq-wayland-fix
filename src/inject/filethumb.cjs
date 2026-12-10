@@ -1,9 +1,11 @@
 // 图片文件消息显示成大图预览（主进程部分）：聊天窗口加载时注入 filethumb-renderer.js，说明见那里。
 //
 // 缩略图不在本地时，渲染层把 {msgId, chatType, peerUid, elementId, thumb} 攒在队列里，这里每秒拉一次，
-// 调内核 msgService.downloadRichMedia（thumbSize 750）把它下载到 fileElement.picThumbPath 指的位置。
-// 实测这样下载回来的文件和内核自己预先下载的一模一样（对图片文件它其实就是原图，所以设了大小上限，
-// 渲染层也只请求屏幕上看得见的卡片）。下载完成由这里每秒 stat 一次确认（大小两次不变），
+// 先看本地有没有同一张图：QQ 的缓存按内容 MD5 命名，同一张图要是也以图片消息出现过，
+// nt_data/Pic/<年-月>/Ori/<fileMd5>.<扩展名> 就是它的原图，硬链接（不行就复制）到缩略图位置，不走网络。
+// 没有才调内核 msgService.downloadRichMedia（thumbSize 750）把它下载到 fileElement.picThumbPath 指的位置。
+// 实测这样下载回来的文件和内核自己预先下载的一模一样（长边超过 1280 的缩到 1280，否则就是原图大小
+// 重新编码，所以设了大小上限，渲染层也只请求屏幕上看得见的卡片）。下载完成由这里每秒 stat 一次确认（大小两次不变），
 // 再通知渲染层 __qqfixFileThumbReady 读一次；60 秒还没下完就放弃。
 //
 // 环境变量：QQ_FILE_THUMB_DISABLE=1 关闭。
@@ -19,6 +21,7 @@ const RENDERER_PAGE = 'app://./renderer/index.html';
 const POLL_MS = 1000;
 const MAX_SIZE = 10 << 20;          // 「缩略图」对图片文件就是原图，太大的不自动下
 const WAIT_MS = 60 * 1000;
+const PIC_EXTS = ['jpg', 'png', 'gif', 'webp', 'jpeg', 'bmp'];
 const DOWNLOAD_TYPE_THUMB = 2;
 const requested = new Set();        // 本次运行里已经请求过的缩略图路径
 const waiting = new Map();          // 缩略图路径 -> {wc, since, size}
@@ -49,11 +52,42 @@ function checkWaiting() {
     }
 }
 
+// 本地已有的同一张图（图片消息的原图缓存，文件名是内容 MD5）
+function localCopy(r) {
+    if (!/^[0-9a-f]{32}$/i.test(r.md5 || '')) return '';
+    const marker = `${path.sep}nt_data${path.sep}`;
+    const root = r.thumb.slice(0, r.thumb.indexOf(marker) + marker.length);
+    const md5 = r.md5.toLowerCase();
+    try {
+        for (const month of fs.readdirSync(path.join(root, 'Pic')).sort().reverse())
+            for (const ext of PIC_EXTS) {
+                const p = path.join(root, 'Pic', month, 'Ori', `${md5}.${ext}`);
+                if (fs.existsSync(p)) return p;
+            }
+    } catch {}
+    return '';
+}
+
+function reuse(r) {
+    const src = localCopy(r);
+    if (!src) return false;
+    try {
+        fs.mkdirSync(path.dirname(r.thumb), { recursive: true });
+        try { fs.linkSync(src, r.thumb); } catch { fs.copyFileSync(src, r.thumb); }
+        log('复用本地缓存', path.basename(src));
+        return true;
+    } catch (error) {
+        log('复用本地缓存失败', error && error.message || error);
+        return false;
+    }
+}
+
 function download(wc, r) {
     if (!valid(r) || requested.has(r.thumb) || (r.size && r.size > MAX_SIZE)) return;
     requested.add(r.thumb);
     waiting.set(r.thumb, { wc, since: Date.now(), size: -1 });
     if (fs.existsSync(r.thumb)) return;   // 已经有了（比如刚读的时候正写到一半），等它写完通知
+    if (reuse(r)) return;                 // 本地有同一张图，不用下载
     try {
         const p = ntkernel.session().getMsgService().downloadRichMedia({
             fileModelId: '0', downSourceType: 0, downloadSourceType: 0, triggerType: 1,

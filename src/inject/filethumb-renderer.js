@@ -83,8 +83,9 @@
         const me = o.c.props.msgElement, rec = o.rec;
         if (!rec || !me || !me.elementId) return;
         requested.add(thumb);
+        const fe = me.fileElement || {};
         dlQueue.push({ msgId: String(rec.msgId), chatType: rec.chatType, peerUid: String(rec.peerUid),
-            elementId: String(me.elementId), thumb, size: Number(me.fileElement && me.fileElement.fileSize || 0) });
+            elementId: String(me.elementId), thumb, size: Number(fe.fileSize || 0), md5: String(fe.fileMd5 || '') });
     }
 
     // 读缩略图的尺寸；读不出来就是还没下载好
