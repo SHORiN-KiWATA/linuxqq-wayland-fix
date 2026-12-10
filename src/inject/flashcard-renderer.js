@@ -21,7 +21,7 @@
     const BUBBLE_SEL = '.msg-content-container';
     const HIDE_IF_REST_UNDER = 40;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
 
-    const q = { meta: new Set(), open: [], download: [], reveal: [], actions: [], send: [] };
+    const q = { meta: new Set(), open: [], download: [], reveal: [], actions: [], send: [], sendConfirm: [], sendCancel: [], annEdit: [] };
     const metas = new Map();       // code -> meta
     const progress = new Map();    // code -> 最近一次进度
     const entries = new Map();     // 气泡/锚点元素 -> {code, card, hidden}
@@ -137,6 +137,8 @@
 .qq-fc-modal{width:min(500px,calc(100vw - 48px));max-height:min(620px,calc(100vh - 48px));background:var(--qfc-bg);
   color:var(--qfc-text);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;font-size:14px;
   box-shadow:0 12px 40px rgba(0,0,0,.25);animation:qq-fc-pop .15s ease-out}
+.qq-fc-mask[data-shown]{animation:none}
+.qq-fc-mask[data-shown] .qq-fc-modal{animation:none}
 .qq-fc-head{display:flex;align-items:center;gap:12px;padding:18px 16px 14px 20px}
 .qq-fc-head .qq-fc-icon{width:38px;height:42px;flex-basis:38px}
 .qq-fc-htext{flex:1;min-width:0}
@@ -176,6 +178,30 @@
 .qq-fc-btn.primary:hover{background:var(--qfc-brand-hover)}
 .qq-fc-grid-mode .qq-fc-modal{width:min(640px,calc(100vw - 48px))}
 .qq-fc-btn:disabled{opacity:.5;cursor:default}
+.qq-fc-ann{margin:0 20px 12px;padding:10px 12px;border-radius:8px;background:var(--qfc-bg2);font-size:13px}
+.qq-fc-ann-h{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--qfc-text2);margin-bottom:4px}
+.qq-fc-ann-text{white-space:pre-wrap;word-break:break-word;line-height:1.55;max-height:120px;overflow:auto}
+.qq-fc-ann-text.muted{color:var(--qfc-text2)}
+.qq-fc-ann .qq-fc-btns{margin-top:8px}
+.qq-fc-link{color:var(--qfc-brand);cursor:pointer;user-select:none}
+.qq-fc-link:hover{text-decoration:underline}
+.qq-fc-input,.qq-fc-textarea{width:100%;box-sizing:border-box;border:1px solid var(--qfc-line);background:var(--qfc-bg);
+  color:var(--qfc-text);border-radius:6px;padding:7px 10px;font:inherit;font-size:13px;outline:none}
+.qq-fc-input:focus,.qq-fc-textarea:focus{border-color:var(--qfc-brand)}
+.qq-fc-textarea{resize:vertical;min-height:64px;line-height:1.5}
+.qq-fc-form{flex:1;overflow-y:auto;padding:2px 20px 8px;display:flex;flex-direction:column;gap:14px}
+.qq-fc-label{display:block;font-size:12px;color:var(--qfc-text2);margin-bottom:6px}
+.qq-fc-seg{display:flex;gap:8px}
+.qq-fc-seg button{flex:1;height:30px;border-radius:6px;border:1px solid var(--qfc-line);background:var(--qfc-bg);
+  color:var(--qfc-text);cursor:pointer;font:inherit;font-size:13px}
+.qq-fc-seg button:hover{background:var(--qfc-hover)}
+.qq-fc-seg button.on{border-color:var(--qfc-brand);color:var(--qfc-brand);background:var(--qfc-brand-soft)}
+.qq-fc-hint{font-size:12px;color:var(--qfc-text2);margin-top:6px;line-height:1.5}
+.qq-fc-hint.bad{color:var(--qfc-danger)}
+.qq-fc-flist{max-height:128px;overflow-y:auto;border:1px solid var(--qfc-line);border-radius:6px;padding:3px}
+.qq-fc-flist .qq-fc-row{padding:4px 8px;gap:10px}
+.qq-fc-flist .qq-fc-row .qq-fc-icon{width:22px;height:26px;flex:0 0 22px}
+.qq-fc-err{color:var(--qfc-danger);font-size:12px;margin-right:auto;align-self:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .qq-fc-spin{width:22px;height:22px;margin:0 auto 12px;border-radius:50%;border:2px solid var(--qfc-brand-soft);
   border-top-color:var(--qfc-brand);animation:qq-fc-rot .8s linear infinite}
 @keyframes qq-fc-rot{to{transform:rotate(360deg)}}
@@ -388,7 +414,8 @@
             else if (e.key === 'ArrowLeft') stepViewer(-1);
             else if (e.key === 'ArrowRight') stepViewer(1);
             else return;
-        } else if (modal && e.key === 'Escape') closeModal();
+        } else if (sendDlg && e.key === 'Escape') closeSendDlg();
+        else if (modal && e.key === 'Escape') closeModal();
         else return;
         e.stopPropagation();
         e.preventDefault();
@@ -431,7 +458,7 @@
     addEventListener('wheel', closeMenu, { passive: true, capture: true });
     // 弹窗和预览里的右键都由这里接管，不让 QQ 弹它自己的菜单
     document.addEventListener('contextmenu', e => {
-        if (!(e.target instanceof Element) || !modal) return;
+        if (!(e.target instanceof Element) || !modal || e.target.closest('input,textarea')) return;
         const inViewer = e.target.closest('.qq-fc-viewer');
         if (!inViewer && !e.target.closest('.qq-fc-mask')) return;
         e.preventDefault();
@@ -500,6 +527,10 @@
         viewer = null;
     }
 
+    // 弹窗内容是整块重绘的（进度、发送中、编辑公告…），新元素会重播弹出动画、闪一下。
+    // 动画只在刚打开时播，播完给遮罩打标记，之后的重绘都不带动画。
+    function markShown(mask) { setTimeout(() => { mask.dataset.shown = ''; }, 200); }
+
     function openModal(code) {
         closeModal();
         ensureStyle();
@@ -508,6 +539,7 @@
         mask.className = 'qq-fc-mask';
         skin(mask, othersBubble(), false);
         mask.addEventListener('mousedown', e => { if (e.button === 0 && e.target === mask) closeModal(); });
+        markShown(mask);
         document.body.appendChild(mask);
         modal = { code, mask, detail: null };
         renderModal();
@@ -568,10 +600,15 @@
             }
             foot = `<div class="qq-fc-status">${status}</div>${bar}<div class="qq-fc-btns">${btns}</div>`;
         }
-        mask.innerHTML = `<div class="qq-fc-modal">${head}<div class="qq-fc-list">${body}</div>` +
+        mask.innerHTML = `<div class="qq-fc-modal">${head}${annHtml(d)}<div class="qq-fc-list">${body}</div>` +
             (foot ? `<div class="qq-fc-foot2">${foot}</div>` : '') + '</div>';
         wireImgs(mask);
         mask.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => act(el.dataset.act, code)));
+        const ta = mask.querySelector('.qq-fc-ann .qq-fc-textarea');
+        if (ta) {
+            ta.addEventListener('input', () => { modal.annDraft = ta.value; });
+            if (!modal.annSaving) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+        }
         const viewable = ((d && d.files) || []).map((f, idx) => ({ ...f, idx })).filter(f => f.url);
         mask.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(viewable, +el.dataset.view)));
     }
@@ -587,8 +624,31 @@
         fill.style.width = (p.total ? p.received / p.total * 100 : 0).toFixed(1) + '%';
     }
 
+    // 公告：有就显示；自己的闪传可以编辑（空着保存 = 删除公告）
+    function annHtml(d) {
+        if (!d || d.error || (!d.announcement && !d.canEdit)) return '';
+        if (modal.annEditing) {
+            return `<div class="qq-fc-ann"><div class="qq-fc-ann-h"><span>编辑公告</span></div>` +
+                `<textarea class="qq-fc-textarea" maxlength="500" placeholder="留空保存即删除公告"${modal.annSaving ? ' disabled' : ''}>` +
+                `${esc(modal.annDraft != null ? modal.annDraft : d.announcement || '')}</textarea>` +
+                `<div class="qq-fc-btns"><button class="qq-fc-btn" data-act="ann-cancel"${modal.annSaving ? ' disabled' : ''}>取消</button>` +
+                `<button class="qq-fc-btn primary" data-act="ann-save"${modal.annSaving ? ' disabled' : ''}>${modal.annSaving ? '保存中…' : '保存'}</button></div></div>`;
+        }
+        return `<div class="qq-fc-ann"><div class="qq-fc-ann-h"><span>公告</span>` +
+            (d.canEdit ? `<span class="qq-fc-link" data-act="ann-edit">${d.announcement ? '编辑' : '添加公告'}</span>` : '') + `</div>` +
+            `<div class="qq-fc-ann-text${d.announcement ? '' : ' muted'}">${esc(d.announcement || '还没有公告')}</div></div>`;
+    }
+
     function act(what, code) {
         if (what === 'close') return closeModal();
+        if (what === 'ann-edit') { modal.annEditing = true; modal.annDraft = null; return renderModal(); }
+        if (what === 'ann-cancel') { modal.annEditing = false; return renderModal(); }
+        if (what === 'ann-save') {
+            const ta = modal.mask.querySelector('.qq-fc-ann .qq-fc-textarea');
+            modal.annSaving = true;
+            q.annEdit.push({ code, text: ta ? ta.value : '' });
+            return renderModal();
+        }
         if (what === 'reveal') return q.reveal.push(code);
         if (what === 'browse') return q.reveal.push('browse:' + code);
         if (what === 'download') {
@@ -656,6 +716,72 @@
         });
     }
 
+    // ---------- 发送闪传对话框（选完文件后）：名称、有效期、公告 ----------
+    let sendDlg = null;   // {id, mask, d, name, days, ann, busy, error}
+
+    function closeSendDlg(sent) {
+        if (!sendDlg) return;
+        if (!sent) q.sendCancel.push({ id: sendDlg.id });
+        sendDlg.mask.remove();
+        sendDlg = null;
+    }
+
+    function renderSendDlg() {
+        const s = sendDlg;
+        const d = s.d;
+        const total = d.files.reduce((n, f) => n + (f.size || 0), 0);
+        const longOk = !d.quota || !d.quota.left || d.quota.left >= total;
+        const rows = d.files.map(f => `<div class="qq-fc-row" title="${esc(f.name)}"><div class="qq-fc-icon">${fileIcon(f.name)}</div>` +
+            `<div class="qq-fc-rname">${esc(f.name)}</div><div class="qq-fc-rsize">${fmtSize(f.size)}</div></div>`).join('');
+        const hint = [];
+        if (d.quota && d.quota.desc) hint.push(esc(d.quota.desc));
+        if (s.days > 14 && !longOk) hint.push(`<span class="bad">长期分享额度剩余 ${fmtSize(d.quota.left)}，不够这次的 ${fmtSize(total)}</span>`);
+        const dis = s.busy ? ' disabled' : '';
+        s.mask.innerHTML = `<div class="qq-fc-modal">` +
+            `<div class="qq-fc-head"><div class="qq-fc-icon">${FOLDER_ICON}</div><div class="qq-fc-htext">` +
+            `<div class="qq-fc-htitle">发送闪传</div><div class="qq-fc-hsub">${d.files.length} 个文件 · ${fmtSize(total)} · 发送到当前聊天</div></div>` +
+            `<div class="qq-fc-x" data-s="cancel">${X_ICON}</div></div>` +
+            `<div class="qq-fc-form">` +
+            `<div><span class="qq-fc-label">名称</span><input class="qq-fc-input" data-f="name" maxlength="100" value="${esc(s.name)}"${dis}></div>` +
+            `<div><span class="qq-fc-label">文件</span><div class="qq-fc-flist">${rows}</div></div>` +
+            `<div><span class="qq-fc-label">有效期</span><div class="qq-fc-seg">` +
+            d.days.map(n => `<button data-days="${n}" class="${n === s.days ? 'on' : ''}"${dis}>${n} 天</button>`).join('') + `</div>` +
+            (hint.length ? `<div class="qq-fc-hint">${hint.join('<br>')}</div>` : '') + `</div>` +
+            `<div><span class="qq-fc-label">公告（可选）</span><textarea class="qq-fc-textarea" data-f="ann" maxlength="500" placeholder="接收方打开闪传时能看到"${dis}>${esc(s.ann)}</textarea></div>` +
+            `</div>` +
+            `<div class="qq-fc-foot2"><div class="qq-fc-btns">` +
+            (s.error ? `<span class="qq-fc-err" title="${esc(s.error)}">${esc(s.error)}</span>` : '') +
+            `<button class="qq-fc-btn" data-s="cancel"${dis}>取消</button>` +
+            `<button class="qq-fc-btn primary" data-s="send"${dis}>${s.busy ? '发送中…' : '发送'}</button></div></div></div>`;
+        s.mask.querySelector('[data-f="name"]').addEventListener('input', e => { s.name = e.target.value; });
+        s.mask.querySelector('[data-f="ann"]').addEventListener('input', e => { s.ann = e.target.value; });
+        s.mask.querySelectorAll('[data-days]').forEach(b => b.addEventListener('click', () => { s.days = +b.dataset.days; s.error = ''; renderSendDlg(); }));
+        s.mask.querySelectorAll('[data-s="cancel"]').forEach(b => b.addEventListener('click', () => closeSendDlg()));
+        s.mask.querySelector('[data-s="send"]').addEventListener('click', () => {
+            s.busy = true;
+            s.error = '';
+            q.sendConfirm.push({ id: s.id, name: s.name, days: s.days, announcement: s.ann });
+            renderSendDlg();
+        });
+    }
+
+    function openSendDlg(d) {
+        closeModal();
+        if (sendDlg) closeSendDlg();
+        ensureStyle();
+        syncTheme(document.body);
+        const mask = document.createElement('div');
+        mask.className = 'qq-fc-mask';
+        skin(mask, othersBubble(), false);
+        mask.addEventListener('mousedown', e => { if (e.button === 0 && e.target === mask && !sendDlg.busy) closeSendDlg(); });
+        markShown(mask);
+        document.body.appendChild(mask);
+        sendDlg = { id: d.id, mask, d, name: d.name || '', days: d.days[0], ann: '', busy: false, error: '' };
+        renderSendDlg();
+        const input = mask.querySelector('[data-f="name"]');
+        if (input) { input.focus(); input.select(); }
+    }
+
     // ---------- 调试 ----------
     function describe(node, anchor, hide) {
         const chain = [];
@@ -672,6 +798,9 @@
             reveal: reveal.filter(x => !x.startsWith('browse:')),
             actions: q.actions.splice(0),
             send: q.send.splice(0),
+            sendConfirm: q.sendConfirm.splice(0),
+            sendCancel: q.sendCancel.splice(0),
+            annEdit: q.annEdit.splice(0),
             browse: reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
             debug: debugQ.splice(0),
         };
@@ -684,8 +813,22 @@
         renderCards(meta.code);
         if (modal && modal.code === meta.code && !modal.detail) renderModal();
     };
+    window.__qqFlashcardSendDialog = d => { if (d && d.id && Array.isArray(d.files)) openSendDlg(d); };
+    window.__qqFlashcardSendResult = (id, ok, msg) => {
+        if (!sendDlg || sendDlg.id !== id) return;
+        if (ok) return closeSendDlg(true);
+        sendDlg.busy = false;
+        sendDlg.error = '发送失败：' + (msg || '未知错误');
+        renderSendDlg();
+    };
+    window.__qqFlashcardAnnEditFailed = code => {
+        if (!modal || modal.code !== code) return;
+        modal.annSaving = false;
+        renderModal();
+    };
     window.__qqFlashcardShowDetail = (code, detail) => {
         if (!modal || modal.code !== code) return;
+        if (modal.annSaving) { modal.annSaving = false; modal.annEditing = false; modal.annDraft = null; }
         modal.detail = detail;
         if (!detail.error && !metas.has(code)) metas.set(code, { ...detail, files: undefined });
         renderModal();

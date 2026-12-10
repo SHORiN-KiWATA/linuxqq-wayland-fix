@@ -175,13 +175,23 @@ function baseMeta(code, f) {
         count: Number(f.total_file_count || 0),
         total: Number(f.total_file_size || 0),
         expire: left > 0 ? Date.now() + left * 1000 : 0,   // 绝对时间，渲染层自己算剩余
+        announcement: announcementText(f.announcement),
     };
+}
+
+// 公告：免登录网关里每段文字是 base64
+function announcementText(a) {
+    const segs = (a && a.announcement_segments) || [];
+    return segs.map(x => {
+        try { return x && x.text && x.text.content ? Buffer.from(x.text.content, 'base64').toString('utf8') : ''; }
+        catch { return ''; }
+    }).join('').trim();
 }
 
 // 同一个 code 的查询合并成一个 Promise，失败的结果过一会儿允许重试
 function memo(fn, retryMs) {
     const cache = new Map();
-    return code => {
+    const get = code => {
         const hit = cache.get(code);
         if (hit && !(hit.failedAt && Date.now() - hit.failedAt > retryMs)) return hit.p;
         const entry = {};
@@ -189,6 +199,8 @@ function memo(fn, retryMs) {
         cache.set(code, entry);
         return entry.p;
     };
+    get.forget = code => cache.delete(code);   // 内容变了（改了公告）时丢掉缓存
+    return get;
 }
 
 // 卡片元数据：GetFileset + 首张图片当封面（第一页里找）
@@ -223,7 +235,8 @@ const getDetail = memo(async code => {
     detail.total = detail.total || files.reduce((s, x) => s + x.size, 0);
     detail.dir = downloadDir(code);
     detail.files = files.map(x => ({ name: x.name, size: x.size, url: x.isImage ? (urlmap[x.physId] || '') : '' }));
-    return { detail, files };
+    detail.canEdit = await flashsend.canEdit(fsid);   // 自己发的闪传可以改公告
+    return { detail, files, fsid };
 }, 0);
 
 // ---------- 下载 ----------
@@ -431,8 +444,28 @@ function install() {
         for (const a of Array.isArray(r.actions) ? r.actions : [])
             if (a && ['copy', 'saveas', 'copylink'].includes(a.op) && typeof a.code === 'string' && CODE_RE.test(a.code) &&
                 Number.isInteger(a.idx)) fileAction(wc, a);
-        for (const peer of Array.isArray(r.send) ? r.send.slice(0, 1) : [])
-            flashsend.send(wc, peer, msg => call(wc, '__qqFlashcardToast', msg));
+        const ui = {
+            toast: msg => call(wc, '__qqFlashcardToast', msg),
+            dialog: d => call(wc, '__qqFlashcardSendDialog', d),
+            result: (id, ok, msg) => call(wc, '__qqFlashcardSendResult', id, ok, msg),
+        };
+        const list = x => Array.isArray(x) ? x : [];
+        for (const peer of list(r.send).slice(0, 1)) flashsend.pick(wc, peer, ui);
+        for (const req of list(r.sendConfirm)) flashsend.confirm(wc, req, ui);
+        for (const req of list(r.sendCancel)) flashsend.cancel(req);
+        for (const e of list(r.annEdit)) {
+            if (!e || typeof e.code !== 'string' || !CODE_RE.test(e.code)) continue;
+            getDetail(e.code)
+                .then(({ fsid }) => flashsend.setAnnouncement(fsid, e.text))
+                .then(() => {
+                    getDetail.forget(e.code);
+                    getCardMeta.forget(e.code);
+                    ui.toast(String(e.text || '').trim() ? '公告已更新' : '公告已删除');
+                    return getDetail(e.code);
+                })
+                .then(({ detail }) => call(wc, '__qqFlashcardShowDetail', e.code, detail))
+                .catch(error => { log('修改公告失败', e.code, errMsg(error)); ui.toast('修改公告失败：' + errMsg(error)); call(wc, '__qqFlashcardAnnEditFailed', e.code); });
+        }
         for (const code of codes(r.browse))
             shell.openExternal(`https://qfile.qq.com/q/${code}`).catch(error => log('打开浏览器失败', errMsg(error)));
     }

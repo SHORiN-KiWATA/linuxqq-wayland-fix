@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -530,6 +531,27 @@ static void ext_unlink(void)
         unlink(ext_path);
 }
 
+/* 被杀掉的 QQ 来不及删自己的 socket：进程已经不在的 clip-<pid>.sock 删掉 */
+static void ext_clean_stale(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d)
+        return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int pid;
+        char tail[8];
+        if (sscanf(e->d_name, "clip-%d.so%7s", &pid, tail) != 2 || strcmp(tail, "ck") || pid <= 0)
+            continue;
+        if (kill(pid, 0) < 0 && errno == ESRCH) {
+            char p[160];
+            if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) < (int)sizeof(p))
+                unlink(p);
+        }
+    }
+    closedir(d);
+}
+
 static int ext_open(void)
 {
     const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -539,6 +561,7 @@ static int ext_open(void)
     if (snprintf(dir, sizeof(dir), "%s/linuxqq-wayland-fix", rt) >= (int)sizeof(dir))
         return -1;
     mkdir(dir, 0700);
+    ext_clean_stale(dir);
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     if (snprintf(a.sun_path, sizeof(a.sun_path), "%s/clip-%d.sock", dir, (int)getpid()) >= (int)sizeof(a.sun_path))
         return -1;
