@@ -7,8 +7,7 @@
 // 参数结构参考 NapCat（packages/napcat-core/apis/flash.ts），在 3.2.36 上实测可用。uploaders 留空即可，
 // 服务端按登录身份填发送者。
 //
-// wrapper.node 由 QQ 自己的入口加载，这里只在 process.dlopen 时记下它的导出（类的静态方法只读，
-// 拦不了 create，但会话可以用 NodeIQQNTWrapperSession.getNTWrapperSession('nt_1') 取回）。
+// 内核会话由 ntkernel.cjs 提供。
 //
 // 入口：聊天窗口「文件」按钮的下拉菜单里补一项「发送闪传」（flashcard-renderer.js），
 // 点了把当前聊天的 peer 交给主进程；这里弹文件选择框，再让渲染层弹「发送闪传」对话框
@@ -26,6 +25,7 @@ const { app, dialog, nativeImage, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const ntkernel = require('./ntkernel.cjs');
 
 const TAG = '[qq-flashsend]';
 const DAYS = [14, 90, 180];               // 可选有效期
@@ -34,25 +34,11 @@ const COVER_DIR = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'linuxqq
 const IMG_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const CHAT_TYPES = new Set([1, 2, 100]);  // 私聊、群聊、群临时会话
 
-let wrapper = null;
 const log = (...a) => console.log(TAG, ...a);
 const errMsg = e => e && e.message || String(e);
 
-function install() {
-    const orig = process.dlopen;
-    process.dlopen = function (module, filename, ...rest) {
-        const r = orig.call(this, module, filename, ...rest);
-        if (!wrapper && /(^|\/)wrapper\.node$/.test(String(filename))) wrapper = module.exports;
-        return r;
-    };
-}
-
-function service() {
-    const W = wrapper && wrapper.NodeIQQNTWrapperSession;
-    const session = W && W.getNTWrapperSession('nt_1');
-    if (!session) throw new Error('QQ 内核还没准备好');
-    return session.getFlashTransferService();
-}
+const install = () => ntkernel.install();
+const service = () => ntkernel.session().getFlashTransferService();
 
 // 早先生成的封面（内核早已上传完）一小时后清掉
 function cleanCovers() {

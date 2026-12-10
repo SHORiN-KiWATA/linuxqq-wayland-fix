@@ -13,7 +13,10 @@
 // 不改 QQ 的组件，只给 .file-element 打 data-qqfix-pic 属性、设缩略图和宽高两个 CSS 变量，
 // 由下面的样式画（Vue 重绘时会整体改写 class 和绑定的样式，但不碰别的属性和自定义变量）。
 // 原来的小图标框去掉通用图标和「未下载」的灰色方块、挪到右下角，QQ 的下载 / 进度圆圈仍显示在那里。
-// 缩略图还没下载（加载失败）时保持普通卡片，过一会儿再试。
+// 缩略图不一定在：内核只在某些情况下（自动下载设置、机器人框架替你下载等）预先下载它。
+// 读不出来、而且卡片真的出现在屏幕上时，让主进程调内核的 downloadRichMedia（thumbSize 750）下载
+// （对图片文件这其实就是原图，所以只下看得见的，滚动经过的不下）；下载期间保持普通卡片，
+// 主进程确认下载完再通知这里读一次。
 // 卡片对应哪条消息从 Vue 组件的 props.msgElement 读；节点被复用给别的消息时会重新核对。
 (() => {
     if (window.__qqfixFileThumb) return;
@@ -21,9 +24,19 @@
 
     const SELECTOR = '.file-element';
     const MAX = 324, MIN_W = 130, MIN_H = 140;   // 和 QQ 自己的图片预览一样
-    const RETRY_MS = 5000, RETRIES = 6;
-    const owners = new WeakMap();   // .file-element -> 组件实例
-    const state = new WeakMap();    // .file-element -> {thumb, ok, tries, next}
+    const owners = new WeakMap();   // .file-element -> {c: 文件组件, rec: 所在消息的 msgRecord}
+    const dlQueue = [];             // 要下载缩略图的 {msgId, chatType, peerUid, elementId, thumb, size}
+    const requested = new Set();    // 已请求下载的缩略图路径
+    const visible = new WeakSet();  // 出现在屏幕上的卡片
+    const watched = new WeakSet();
+    const io = new IntersectionObserver(entries => {
+        let any = false;
+        for (const e of entries) {
+            if (e.isIntersecting) { visible.add(e.target); any = true; } else visible.delete(e.target);
+        }
+        if (any) schedule();
+    });
+    const state = new WeakMap();    // .file-element -> {thumb}（节点被复用时据此重置）
     const sizes = new Map();        // 缩略图路径 -> 宽高比（或 'loading' / 'error'）
 
     function thumbOf(msgElement) {
@@ -41,25 +54,37 @@
     const urlOf = p => 'appimg://' + p;
     const cssUrl = p => `url("${urlOf(p).replace(/["\\\n]/g, c => '\\' + c)}")`;
 
-    // 从 Vue 根节点往下找渲染这个 .file-element 的组件（只进入包含它的分支）
+    // 从 Vue 根节点往下找渲染这个 .file-element 的组件（只进入包含它的分支），
+    // 顺带记下路上最近的带 msgRecord 的组件（下载缩略图要消息 ID 和会话）
     function findOwner(el) {
         const row = el.closest('.ml-item') || el;
         const host = el.closest('[data-v-app]') || document.querySelector('#app');
-        const stack = [host && host._vnode];
+        const stack = [[host && host._vnode, null]];
         let guard = 0;
         while (stack.length && guard++ < 200000) {
-            const n = stack.pop();
+            const [n, rec0] = stack.pop();
             if (!n || typeof n !== 'object') continue;
             if (n.el instanceof Element && !n.el.contains(row) && !row.contains(n.el)) continue;
             const c = n.component;
+            let rec = rec0;
             if (c) {
-                if (c.subTree && c.subTree.el === el && c.props && 'msgElement' in c.props) return c;
-                stack.push(c.subTree);
+                try { if (c.props && c.props.msgRecord && c.props.msgRecord.msgId) rec = c.props.msgRecord; } catch {}
+                if (c.subTree && c.subTree.el === el && c.props && 'msgElement' in c.props) return { c, rec };
+                stack.push([c.subTree, rec]);
             }
-            if (Array.isArray(n.children)) stack.push(...n.children);
-            if (n.suspense) stack.push(n.suspense.activeBranch);
+            if (Array.isArray(n.children)) for (const x of n.children) stack.push([x, rec]);
+            if (n.suspense) stack.push([n.suspense.activeBranch, rec]);
         }
         return null;
+    }
+
+    function requestDownload(o, thumb) {
+        if (requested.has(thumb)) return;
+        const me = o.c.props.msgElement, rec = o.rec;
+        if (!rec || !me || !me.elementId) return;
+        requested.add(thumb);
+        dlQueue.push({ msgId: String(rec.msgId), chatType: rec.chatType, peerUid: String(rec.peerUid),
+            elementId: String(me.elementId), thumb, size: Number(me.fileElement && me.fileElement.fileSize || 0) });
     }
 
     // 读缩略图的尺寸；读不出来就是还没下载好
@@ -91,31 +116,27 @@
 
     function update(el) {
         if (!el.classList.contains('normal-file')) return off(el);   // 已经是 QQ 自己的预览
-        let c = owners.get(el);
-        if (!c || c.isUnmounted) {
-            c = findOwner(el);
-            if (!c) return;
-            owners.set(el, c);
+        let o = owners.get(el);
+        if (!o || o.c.isUnmounted) {
+            o = findOwner(el);
+            if (!o) return;
+            owners.set(el, o);
         }
-        const thumb = thumbOf(c.props.msgElement);
+        const thumb = thumbOf(o.c.props.msgElement);
         let st = state.get(el);
         if (!st || st.thumb !== thumb) {   // 新卡片，或节点被复用给了别的消息
-            st = { thumb, tries: 0, next: 0 };
+            st = { thumb };
             state.set(el, st);
             off(el);
         }
+        if (!watched.has(el)) { watched.add(el); io.observe(el); }
         if (!thumb) return;
         const s = sizes.get(thumb);
         if (s === undefined) return probe(thumb);
         if (s === 'loading') return;
-        if (s === 'error') {
+        if (s === 'error') {   // 还没下载：看得见才请求下载，下载完主进程会通知（__qqfixFileThumbReady）
             off(el);
-            if (st.tries < RETRIES && Date.now() >= st.next) {   // 也许还在下载，过一会儿再读
-                st.tries++;
-                st.next = Date.now() + RETRY_MS;
-                sizes.delete(thumb);
-                setTimeout(schedule, RETRY_MS);
-            }
+            if (visible.has(el)) requestDownload(o, thumb);
             return;
         }
         if (el.dataset.qqfixPic === thumb) return;
@@ -164,6 +185,9 @@ ${SELECTOR}[data-qqfix-pic] .file-status-mask{background:transparent!important}
         pending = true;
         requestAnimationFrame(scan);
     }
+    window.__qqfixFileThumbPoll = () => dlQueue.splice(0);
+    window.__qqfixFileThumbReady = thumb => { sizes.delete(thumb); schedule(); };
+
     new MutationObserver(() => { if (document.querySelector(SELECTOR)) schedule(); })
         .observe(document.documentElement, { childList: true, subtree: true });
     scan();
