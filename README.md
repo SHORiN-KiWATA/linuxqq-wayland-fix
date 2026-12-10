@@ -67,7 +67,19 @@
 
   修复后闪传应该能正常使用：链接变成文件卡片，点开能看文件列表和大图，支持右键复制、另存为等操作，一键下载到「下载」目录；输入栏「文件」按钮的下拉菜单里多了「发送闪传」，对方收到的是正常的闪传消息。可以用 `QQ_FLASHCARD_DISABLE=1` 关闭。见 [docs/闪传卡片渲染.md](docs/闪传卡片渲染.md)。
 
+  发送闪传功能也可以正常使用<img width="207" height="168" alt="图片" src="https://github.com/user-attachments/assets/c25ca6d1-6b5a-445b-9a5f-a819fb41d4fb" />
+
   https://github.com/user-attachments/assets/8bdaf99c-2406-41c7-bd1a-284154445cc1
+
+- 图片文件预览
+
+  修复前，图片文件在下载前只会显示成卡片
+
+  <img width="469" height="192" alt="图片" src="https://github.com/user-attachments/assets/69391cd0-5a8b-4d63-a985-b18f4233b77a" />
+
+  修复后有正确的预览
+
+  <img width="362" height="347" alt="图片" src="https://github.com/user-attachments/assets/3f3a55d5-1162-44d3-a1aa-1d46d7a45dfc" />
 
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
