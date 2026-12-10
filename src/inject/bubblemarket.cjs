@@ -30,6 +30,8 @@ const statePath = path.join(stateDir, 'bubble.state.json');
 
 // skin.json 只认这些字段，别的一律忽略：避免别人塞奇怪的 CSS 进来。
 const SIDE_KEYS = ['background', 'color', 'radius', 'border', 'shadow', 'padding'];
+const SIDE_EXTRA = ['emoji', 'emojiAt', 'anim', 'emojiAnim'];
+const ANIMS = ['wobble', 'float', 'pulse', 'sweep', 'bounce'];
 
 function readJson(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { return null; }
@@ -117,15 +119,41 @@ function decls(side) {
 }
 
 // 把一套皮肤编译成 CSS，全部挂在 html[data-qq-bubble-skin="<id>"] 下，绝不污染全局。
+const KEYFRAMES = {
+    wobble: '@keyframes qqb-wobble{0%,100%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}}',
+    float: '@keyframes qqb-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}',
+    pulse: '@keyframes qqb-pulse{0%,100%{opacity:.85}50%{opacity:1}}',
+    sweep: '@keyframes qqb-sweep{0%{background-position:0% 50%}100%{background-position:200% 50%}}',
+    bounce: '@keyframes qqb-bounce{0%,100%{transform:translateY(0)}40%{transform:translateY(-6px)}70%{transform:translateY(-1px)}}',
+};
+const AT_POS = {
+    'top-left': 'left:6px;top:-10px',
+    'top-right': 'right:6px;top:-10px',
+    'bottom-left': 'left:6px;bottom:-10px',
+    'bottom-right': 'right:6px;bottom:-10px',
+};
+
 function compileCss(skin) {
     const scope = 'html[data-qq-bubble-skin="' + skin.id + '"] ';
     const out = [];
+    let needKeyframes = false;
     for (const kind of ['self', 'other']) {
-        const d = decls(skin[kind] || {});
-        if (!d.length) continue;
-        out.push(scope + SEL + '[data-qq-skin="' + kind + '"]{' + d.join(';') + '}');
-        if (skin[kind].color) out.push(scope + SEL + '[data-qq-skin="' + kind + '"] *{color:inherit!important}');
+        const side = skin[kind] || {};
+        const d = decls(side);
+        if (!d.length && !side.emoji) continue;
+        if (side.anim) { d.push('animation:qqb-' + side.anim + ' 3.2s ease-in-out infinite'); needKeyframes = true; }
+        if (d.length) out.push(scope + SEL + '[data-qq-skin="' + kind + '"]{' + d.join(';') + '}');
+        if (side.color) out.push(scope + SEL + '[data-qq-skin="' + kind + '"] *{color:inherit!important}');
+        if (side.emoji) {
+            const pos = AT_POS[side.emojiAt] || AT_POS['top-right'];
+            const anim = side.emojiAnim ? 'animation:qqb-' + side.emojiAnim + ' 2.4s ease-in-out infinite;' : '';
+            if (side.emojiAnim) needKeyframes = true;
+            out.push(scope + SEL + '[data-qq-skin="' + kind + '"]::after{content:"' + side.emoji.replace(/"/g, '') +
+                '";position:absolute;' + pos + ';font-size:14px;line-height:1;pointer-events:none;' + anim + '}');
+            out.push(scope + SEL + '[data-qq-skin="' + kind + '"]{position:relative!important;overflow:visible!important}');
+        }
     }
+    if (needKeyframes) out.push(Object.keys(KEYFRAMES).map(k => KEYFRAMES[k]).join('\n'));
     return out.join('\n');
 }
 
@@ -135,6 +163,7 @@ function registerProtocol(getState) {
             const json = body => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
             try {
                 const url = new URL(request.url);
+                console.log(TAG, '请求 ' + request.url);
                 const tail = (url.hostname + url.pathname).replace(/^\/+|\/+$/g, '');
                 const [head, arg] = tail.split('/');
                 if (head === 'list') {
@@ -148,6 +177,7 @@ function registerProtocol(getState) {
                     if (!skins.some(s => s.id === id)) return json({ ok: false, error: 'no such skin' });
                     writeState(id);
                     getState().current = id;
+                    console.log(TAG, '已切换 -> ' + id);
                     broadcast(skins);
                     return json({ ok: true, current: id });
                 }
@@ -200,6 +230,12 @@ function install() {
     state.current = pickCurrent(skins);
 
     app.on('web-contents-created', (_event, wc) => {
+        // 渲染层的 console.log 不会进主进程 stderr，这里只转发带自己前缀的行，方便排查面板为什么没出现。
+        wc.on('console-message', (...args) => {
+            const ev = args[0];
+            const msg = (typeof args[2] === 'string' ? args[2] : (ev && ev.message) || '');
+            if (msg && msg.indexOf('[qq-bubblemkt]') >= 0) console.log(msg.slice(0, 2000));
+        });
         wc.on('dom-ready', () => {
             try {
                 if (wc.isDestroyed() || !wc.getURL().startsWith(PAGE)) return;

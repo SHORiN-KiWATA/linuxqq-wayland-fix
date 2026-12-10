@@ -1,0 +1,34 @@
+{
+  "id": "deepseek-whale",
+  "name": "鲸鱼娘",
+  "nameEn": "Whale Girl",
+  "author": "minimax-m4",
+  "version": "1.0.0",
+  "description": "深海蓝一路渐变到青色，气泡像鲸鱼娘一样在水里慢慢漂。",
+  "descriptionEn": "Deep-sea blue fading into cyan, drifting slowly like the whale girl.",
+  "category": "dark",
+  "self": {
+    "background": "linear-gradient(135deg,#2a2946 0%,#5d6ea4 52%,#2c7c94 100%)",
+    "color": "#ffffff",
+    "radius": "18px",
+    "border": "1px solid rgba(129,177,207,.55)",
+    "shadow": "0 4px 14px rgba(42,41,70,.45)",
+    "padding": "10px 14px",
+    "emoji": "🐋",
+    "emojiAt": "top-right",
+    "anim": "float",
+    "emojiAnim": "bounce"
+  },
+  "other": {
+    "background": "#e8f3fa",
+    "color": "#2a2946",
+    "radius": "18px",
+    "border": "1px solid rgba(98,148,186,.45)",
+    "shadow": "0 2px 8px rgba(42,41,70,.18)",
+    "padding": "10px 14px",
+    "emoji": "🐋",
+    "emojiAt": "top-left",
+    "anim": "float",
+    "emojiAnim": "bounce"
+  }
+}

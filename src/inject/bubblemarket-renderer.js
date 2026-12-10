@@ -9,6 +9,7 @@
     const PANEL_ID = 'qqb-panel';
     const BTN_ID = 'qqb-open';
     const THROTTLE_MS = 200;
+    const LS_KEY = 'qqbubble.current';
     const SKIP = ['--pic', '--file', '--ptt', '--video', '--audio', '--voice', '--merge', '--forward',
         '--record', 'ark-element', 'markdown-element', 'personalization-bubble', 'qq-fc-card'];
 
@@ -79,107 +80,43 @@
         } catch (e) { warn(e); }
     }
 
-    // ---------------- 设置页里的「气泡商城」面板 ----------------
-    const looksLikeSettings = () => {
+    // ---------------- 外观页里的「气泡」分区（做成调色盘的一部分，不再用悬浮按钮） ----------------
+    const isAppearancePage = () => {
         try {
-            // 聊天窗口也带「设置」字样，先把它排除掉：聊天页一定有消息列表容器。
-            if (document.querySelector('.msg-content-container, .ml-list, [class*="chat-msg"]')) return false;
-            const text = (document.body && document.body.innerText || '').slice(0, 4000);
-            if (!/设置/.test(text)) return false;
-            return /调色盘|聊天背景|气泡|外观|个性化/.test(text);
+            if (!/setting/.test(location.hash || '')) return false;
+            if (!/appearance/.test(location.hash || '')) return false;
+            return !!document.querySelector('.setting-main__content');
         } catch (e) { return false; }
     };
 
     const CSS = `
-#${BTN_ID}{position:fixed;right:18px;bottom:18px;z-index:2147483000;padding:8px 14px;border-radius:999px;
- background:rgba(30,32,38,.92);color:#e8f6ff;border:1px solid rgba(120,200,255,.45);font-size:13px;cursor:pointer;
- box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(6px)}
-#${BTN_ID}:hover{background:rgba(40,44,54,.96)}
-#${PANEL_ID}{position:fixed;inset:0;z-index:2147483001;background:rgba(8,10,14,.62);display:flex;align-items:center;justify-content:center}
-#${PANEL_ID} .qqb-card{background:#1b1e26;border:1px solid #2c3240;border-radius:14px;width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.55)}
-#${PANEL_ID} .qqb-head{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #262c38;color:#e6ecf5;font-size:14px}
-#${PANEL_ID} .qqb-head b{font-weight:600}
-#${PANEL_ID} .qqb-close{margin-left:auto;cursor:pointer;color:#8fa0b8;font-size:18px;line-height:1}
-#${PANEL_ID} .qqb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;padding:14px 16px;overflow:auto}
-#${PANEL_ID} .qqb-item{border:1px solid #2a3040;border-radius:10px;padding:10px;background:#171a21;cursor:pointer;color:#dfe7f2}
-#${PANEL_ID} .qqb-item:hover{border-color:#4a90ff}
-#${PANEL_ID} .qqb-item[data-on="1"]{border-color:#4a90ff;box-shadow:0 0 0 1px #4a90ff inset}
-#${PANEL_ID} .qqb-name{font-size:13px;margin-bottom:8px;display:flex;justify-content:space-between;gap:6px}
-#${PANEL_ID} .qqb-tag{font-size:11px;color:#8fa0b8}
-#${PANEL_ID} .qqb-demo{display:flex;flex-direction:column;gap:6px;margin:6px 0}
-#${PANEL_ID} .qqb-b{height:22px;border-radius:10px;width:70%}
-#${PANEL_ID} .qqb-b.self{margin-left:auto}
-#${PANEL_ID} .qqb-desc{font-size:11px;color:#8fa0b8;line-height:1.4;min-height:28px}
+.qqb-page{padding:26px 30px 40px;box-sizing:border-box;max-width:100%;overflow:auto;height:100%}
+.qqb-title{font-size:15px;font-weight:600;margin:0 0 4px;color:inherit}
+.qqb-sub{font-size:12px;opacity:.6;margin:0 0 18px;color:inherit}
+.qqb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;max-width:760px}
+.qqb-item{border:1px solid rgba(128,140,160,.22);border-radius:12px;padding:12px 12px 10px;cursor:pointer;color:inherit;
+ background:rgba(128,140,160,.05);box-sizing:border-box;transition:border-color .12s,background .12s}
+.qqb-item:hover{border-color:rgba(90,150,255,.5);background:rgba(128,140,160,.09)}
+.qqb-item[data-on="1"]{border-color:#4a90ff;box-shadow:0 0 0 1px #4a90ff inset}
+.qqb-name{font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.qqb-tag{font-size:11px;opacity:.5;text-transform:lowercase}
+.qqb-on{font-size:11px;color:#4a90ff;margin-left:6px}
+.qqb-demo{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;min-height:50px;justify-content:center}
+.qqb-b{height:18px;border-radius:9px;width:78%;box-sizing:border-box}
+.qqb-b.self{margin-left:auto}
+.qqb-desc{font-size:11px;opacity:.55;line-height:1.45;min-height:30px}
+#qqb-nav{position:relative}
+#qqb-nav::before{content:"";display:inline-block;width:22px;height:1px}
 `;
 
     function ensureStyle() {
         if (document.getElementById('qqb-style')) return;
-        const s = document.createElement('style');
-        s.id = 'qqb-style';
-        s.textContent = CSS;
-        (document.head || document.documentElement).appendChild(s);
+        const st = document.createElement('style');
+        st.id = 'qqb-style';
+        st.textContent = CSS;
+        (document.head || document.documentElement).appendChild(st);
     }
 
-    function bubbleCss(skin) {
-        const line = kind => {
-            const s = skins.find(x => x.id === kind);
-            return s ? '' : '';
-        };
-        return '';
-    }
-
-    // 切换先把本地样式换掉（一定能生效），再把选择告诉主进程落盘（失败也不影响观感）。
-    function applyLocal(id) {
-        try {
-            const map = cfg.cssMap || {};
-            const css = map[id] || (cfg.skin === id ? cfg.css : '');
-            if (!css) return false;
-            cfg.skin = id;
-            cfg.css = css;
-            const style = document.getElementById(STYLE_ID);
-            if (style) style.textContent = css;
-            const root = document.documentElement;
-            if (root.dataset) root.dataset.qqBubbleSkin = id;
-            else root.setAttribute('data-qq-bubble-skin', id);
-            paint();
-            return true;
-        } catch (e) { warn(e); return false; }
-    }
-    async function persist(id) {
-        try { await fetch('qqbubble://apply/' + encodeURIComponent(id), { cache: 'no-store' }); }
-        catch (e) { /* 协议不可用就算了，本地已经生效 */ }
-    }
-    let channel = null;
-    try { channel = new BroadcastChannel('qqbubble'); } catch (e) { channel = null; }
-    if (channel) {
-        try {
-            channel.onmessage = ev => {
-                const msg = ev && ev.data;
-                if (msg && msg.type === 'apply' && msg.id && msg.id !== cfg.skin) applyLocal(msg.id);
-            };
-        } catch (e) { warn(e); }
-    }
-
-    function apply(id) {
-        const ok = applyLocal(id);
-        if (!ok) return false;
-        try { if (channel) channel.postMessage({ type: 'apply', id }); } catch (e) { warn(e); }
-        persist(id);
-        return true;
-    }
-
-    function updateCfg(data) {
-        if (!data || !Array.isArray(data.skins)) return;
-        cfg.list = data.skins;
-        cfg.skin = data.current;
-        const cur = data.skins.find(s => s.id === data.current);
-        if (cur) cfg.css = buildCss(cur);
-        const style = document.getElementById(STYLE_ID);
-        if (style) style.textContent = cfg.css || '';
-        try { document.documentElement.dataset.qqBubbleSkin = data.current; } catch (e) {}
-    }
-
-    // 面板里也要能画预览，所以前端自己也会把 skin 编译成同样的作用域 CSS。
     function buildCss(skin) {
         const scope = 'html[data-qq-bubble-skin="' + skin.id + '"] ';
         const out = [];
@@ -200,70 +137,155 @@
     }
 
     function demo(el, side) {
-        const s = side || {};
-        if (s.background) el.style.background = s.background;
-        if (s.border) el.style.border = s.border;
-        if (s.radius) el.style.borderRadius = s.radius;
+        const s2 = side || {};
+        if (s2.background) el.style.background = s2.background;
+        if (s2.border) el.style.border = s2.border;
+        if (s2.radius) el.style.borderRadius = s2.radius;
         return el;
     }
 
-    function openPanel() {
-        if (document.getElementById(PANEL_ID)) return;
-        ensureStyle();
-        const wrap = document.createElement('div');
-        wrap.id = PANEL_ID;
-        wrap.innerHTML = '<div class="qqb-card"><div class="qqb-head">气泡商城 <span class="qqb-tag">当前：' +
-            (cfg.skin || '默认') + '</span><span class="qqb-close">×</span></div><div class="qqb-grid"></div></div>';
-        const grid = wrap.querySelector('.qqb-grid');
-        for (const skin of skins) {
-            const item = document.createElement('div');
-            item.className = 'qqb-item';
-            if (skin.id === cfg.skin) item.dataset.on = '1';
-            const name = document.createElement('div');
-            name.className = 'qqb-name';
-            name.innerHTML = '<span>' + (skin.name || skin.id) + '</span><span class="qqb-tag">' + (skin.category || '') + '</span>';
-            const demoBox = document.createElement('div');
-            demoBox.className = 'qqb-demo';
-            const a = document.createElement('div'); a.className = 'qqb-b self';
-            const b = document.createElement('div'); b.className = 'qqb-b other';
-            // 预览用内联样式，拿不到完整皮肤时退回当前 cfg.css 里的颜色
-            demo(a, skin.self); demo(b, skin.other);
-            demoBox.appendChild(a); demoBox.appendChild(b);
-            const desc = document.createElement('div');
-            desc.className = 'qqb-desc';
-            desc.textContent = skin.description || '';
-            item.appendChild(name); item.appendChild(demoBox); item.appendChild(desc);
-            item.addEventListener('click', async () => {
-                const ok = apply(skin.id);
-                if (!ok) return;
-                for (const n of grid.children) delete n.dataset.on;
-                item.dataset.on = '1';
-                const head = wrap.querySelector('.qqb-head .qqb-tag');
-                if (head) head.textContent = '当前：' + (skin.name || skin.id);
-            });
-            grid.appendChild(item);
-        }
-        wrap.addEventListener('click', ev => { if (ev.target === wrap || ev.target.className === 'qqb-close') closePanel(); });
-        document.body.appendChild(wrap);
-        document.addEventListener('keydown', escClose, true);
-    }
-    function closePanel() {
-        const el = document.getElementById(PANEL_ID);
-        if (el) el.remove();
-        document.removeEventListener('keydown', escClose, true);
-    }
-    function escClose(ev) { if (ev.key === 'Escape') closePanel(); }
-
-    function mountButton() {
+    // 切换：先在本地把样式换掉（一定生效），再广播给其它窗口并尝试让主进程落盘。
+    function applyLocal(id) {
         try {
-            if (document.getElementById(BTN_ID)) return;
-            if (!looksLikeSettings()) return;
+            const map = cfg.cssMap || {};
+            const css = map[id] || (cfg.skin === id ? cfg.css : '');
+            if (!css) return false;
+            cfg.skin = id;
+            cfg.css = css;
+            let style = document.getElementById(STYLE_ID);
+            if (!style) { style = document.createElement('style'); style.id = STYLE_ID; (document.head || document.documentElement).appendChild(style); }
+            style.textContent = css;
+            const root = document.documentElement;
+            if (root.dataset) root.dataset.qqBubbleSkin = id;
+            else root.setAttribute('data-qq-bubble-skin', id);
+            paint();
+            return true;
+        } catch (e) { warn(e); return false; }
+    }
+
+    async function persist(id) {
+        try { await fetch('qqbubble://apply/' + encodeURIComponent(id), { cache: 'no-store' }); }
+        catch (e) { warn(e); }
+    }
+
+    function apply(id) {
+        const ok = applyLocal(id);
+        if (!ok) return false;
+        try { localStorage.setItem(LS_KEY, id); } catch (e) { warn(e); }
+        persist(id);
+        return true;
+    }
+
+    try {
+        window.addEventListener('storage', ev => {
+            if (ev && ev.key === LS_KEY && ev.newValue && ev.newValue !== cfg.skin) applyLocal(ev.newValue);
+        });
+    } catch (e) { warn(e); }
+
+    function mountPage() {
+        try {
+            const nav = document.querySelector('.nav-bar');
+            const main = document.querySelector('.setting-main');
+            if (!nav || !main) {
+                if (!window.__qqbNoNav) { window.__qqbNoNav = 1; console.log(TAG, 'mountPage: 还没有 nav-bar/main，url=' + location.href.slice(0, 90)); }
+                return;
+            }
+            if (!window.__qqbMounted) { window.__qqbMounted = 1; console.log(TAG, 'mountPage: 找到 nav-bar，nav-item 数=' + nav.querySelectorAll('.nav-item').length); }
+            if (nav.querySelector('#qqb-nav')) return;
+            // 插入到「关于QQ」上面
+            let anchor = null;
+            for (const item of nav.querySelectorAll('.nav-item'))
+                if (/关于\s*QQ/i.test(item.textContent || '')) { anchor = item; break; }
+            let navItem;
+            if (anchor) {
+                navItem = anchor.cloneNode(true);
+                navItem.classList.remove('nav-item-active');
+                // 只换文字，保留原来的图标/内边距结构
+                let replaced = false;
+                for (const node of navItem.childNodes) {
+                    if (node.nodeType === 3 && (node.nodeValue || '').trim()) { node.nodeValue = '气泡'; replaced = true; break; }
+                }
+                if (!replaced) {
+                    for (const el of navItem.querySelectorAll('*')) {
+                        if (el.children.length === 0 && (el.textContent || '').trim()) { el.textContent = '气泡'; replaced = true; break; }
+                    }
+                }
+                if (!replaced) navItem.textContent = '气泡';
+            } else {
+                navItem = document.createElement('div');
+                navItem.className = 'nav-item appearance';
+                navItem.textContent = '气泡';
+            }
+            navItem.id = 'qqb-nav';
+            if (anchor) nav.insertBefore(navItem, anchor); else nav.appendChild(navItem);
+            console.log(TAG, 'mountPage: 已插入导航项，anchor=' + (anchor ? (anchor.textContent || '').trim() : 'none'));
             ensureStyle();
-            const btn = document.createElement('button');
-            btn.id = BTN_ID;
-            btn.textContent = '气泡商城';
-            btn.addEventListener('click', openPanel);
-            document.body.appendChild(btn);
+
+            const page = document.createElement('div');
+            page.id = 'qqb-page';
+            page.className = 'qqb-page';
+            page.style.display = 'none';
+
+            const t = document.createElement('div');
+            t.className = 'qqb-title';
+            t.textContent = '聊天气泡';
+            const sub = document.createElement('div');
+            sub.className = 'qqb-sub';
+            sub.textContent = '本机生效，对方看到的仍是默认气泡';
+            const grid = document.createElement('div');
+            grid.className = 'qqb-grid';
+            for (const skin of skins) {
+                const item = document.createElement('div');
+                item.className = 'qqb-item';
+                if (skin.id === cfg.skin) item.dataset.on = '1';
+                const name = document.createElement('div');
+                name.className = 'qqb-name';
+                name.innerHTML = '<span>' + (skin.name || skin.id) + '</span><span class="qqb-tag">' + (skin.category || '') +
+                    '</span><span class="qqb-on">' + (skin.id === cfg.skin ? '使用中' : '') + '</span>';
+                const box = document.createElement('div');
+                box.className = 'qqb-demo';
+                const a = document.createElement('div'); a.className = 'qqb-b self';
+                const b = document.createElement('div'); b.className = 'qqb-b other';
+                demo(a, skin.self); demo(b, skin.other);
+                box.appendChild(a); box.appendChild(b);
+                const desc = document.createElement('div');
+                desc.className = 'qqb-desc';
+                desc.textContent = skin.description || '';
+                item.appendChild(name); item.appendChild(box); item.appendChild(desc);
+                item.addEventListener('click', () => {
+                    console.log(TAG, '点击皮肤 ' + skin.id + ' cssMap有=' + !!(cfg.cssMap && cfg.cssMap[skin.id]));
+                    if (!apply(skin.id)) return;
+                    for (const n of grid.children) {
+                        delete n.dataset.on;
+                        const mark = n.querySelector('.qqb-on');
+                        if (mark) mark.textContent = '';
+                    }
+                    item.dataset.on = '1';
+                    const mark = item.querySelector('.qqb-on');
+                    if (mark) mark.textContent = '使用中';
+                });
+                grid.appendChild(item);
+            }
+            page.appendChild(t); page.appendChild(sub); page.appendChild(grid);
+            main.appendChild(page);
+
+            const restore = () => {
+                page.style.display = 'none';
+                for (const el of main.children) if (el !== page) el.style.display = '';
+                navItem.classList.remove('nav-item-active');
+            };
+            navItem.addEventListener('click', ev => {
+                ev.stopPropagation();
+                for (const item of nav.querySelectorAll('.nav-item')) item.classList.remove('nav-item-active');
+                navItem.classList.add('nav-item-active');
+                for (const el of main.children) if (el !== page) el.style.display = 'none';
+                page.style.display = 'block';
+            });
+            // 点别的分类时把我们藏起来
+            for (const item of nav.querySelectorAll('.nav-item')) {
+                if (item === navItem) continue;
+                item.addEventListener('click', restore, true);
+            }
         } catch (e) { warn(e); }
     }
 
@@ -271,8 +293,17 @@
     let boots = 0;
     function boot() {
         watchChat();
-        mountButton();
-        if (++boots < 20) setTimeout(boot, 1500);
+        mountPage();
+        // 设置窗是 SPA：同一页面先落在 #/blank，用户点开设置才换路由，所以要多盯一会儿
+        if (++boots < 400) setTimeout(boot, 1500);
     }
+    try {
+        window.addEventListener('hashchange', () => { boots = 0; mountPage(); });
+        window.addEventListener('popstate', () => { boots = 0; mountPage(); });
+    } catch (e) { warn(e); }
+    try {
+        const saved = localStorage.getItem(LS_KEY);
+        if (saved && cfg.cssMap && cfg.cssMap[saved]) applyLocal(saved);
+    } catch (e) { warn(e); }
     try { boot(); } catch (e) { warn(e); }
 })();
