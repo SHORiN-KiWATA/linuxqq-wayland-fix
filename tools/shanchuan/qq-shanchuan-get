@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""qq-shanchuan-get: 通过 QQ 闪传网页版接口在 Linux 下载闪传文件"""
+import json, os, sys, time, random, hmac, hashlib, urllib.request, urllib.parse
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+
+def call(api, oidb, body):
+    payload = json.dumps(body)
+    nonce = str(random.randint(1, 10000)); ts = str(int(time.time()))
+    sign = hmac.new(b"9EB18BB9ED457684", (payload + nonce + ts).encode(), hashlib.sha1).hexdigest()
+    cmd, svc = oidb.split("_")
+    req = urllib.request.Request("https://qfile.qq.com/http2rpc/gotrpc/noauth/" + api,
+        data=payload.encode(),
+        headers={"Content-Type": "application/json",
+                 "x-oidb": f'{{"uint32_command":"{cmd}", "uint32_service_type":"{svc}"}}',
+                 "cookie": "uin=9000002;p_uin=9000002;",
+                 "x-device-id": "linuxshanchuan0000001",
+                 "User-Agent": UA,
+                 "x-qq-ar-nonce": nonce, "x-qq-ar-timestamp": ts, "x-qq-ar-signature": sign})
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+def get_fileset_code(code):
+    """短链 code -> fileset_id 等信息（从页面 __NUXT_DATA__ 提取）"""
+    req = urllib.request.Request(f"https://qfile.qq.com/q/{code}", headers={"User-Agent": UA})
+    html = urllib.request.urlopen(req, timeout=20).read().decode()
+    import re
+    m = re.search(r'<script type="application/json" data-nuxt-data="nuxt-app"[^>]*>(.*?)</script>', html, re.S)
+    D = json.loads(m.group(1))
+    s = json.dumps(D)
+    import re as _re
+    fid = _re.search(r'fileset_id\\?":\\?"([0-9a-f-]{36})', s)
+    name = _re.search(r'<title>([^<｜|]+)[｜|]QQ闪传</title>', html)
+    return fid.group(1), (name.group(1).strip() if name else code)
+
+def get_file_list(fsid):
+    files, page = [], None
+    for _ in range(30):
+        r = call("trpc.file.FileFlashTrans/GetFileList", "0x93d4_1",
+            {"fileset_id": fsid,
+             "req_infos": [{"parent_id": "", "req_depth": 1, "count": 50,
+                            "pagination_info": page,
+                            "filter_condition": {"file_category": 0, "exclude_deleted": True},
+                            "sort_conditions": [{"sort_field": 4, "sort_order": 2}, {"sort_field": 0, "sort_order": 1}]}],
+             "support_folder_status": True, "scene_type": 103})
+        assert r.get("retcode") == 0, r
+        for grp in r["data"]["file_lists"]:
+            for f in grp.get("file_list", []):
+                if not f.get("is_dir"):
+                    files.append({"name": f["name"], "size": int(f.get("file_size", 0)),
+                                  "id": (f.get("physical") or {}).get("id")})
+        page = None
+        pi = r["data"]["file_lists"][0].get("pagination_info") if r["data"]["file_lists"] else None
+        # 若还有更多
+        if pi and r["data"]["file_lists"][0].get("is_end") is False:
+            page = pi
+        else:
+            break
+    return files
+
+def get_download_urls(ids):
+    urlmap = {}
+    B = 20
+    for i in range(0, len(ids), B):
+        chunk = ids[i:i+B]
+        body = {"req_head": {"agent": 8},
+                "download_info": [{"batch_id": x,
+                                   "scene": {"business_type": 4, "app_type": 22, "scene_type": 5},
+                                   "index_node": {"file_uuid": x},
+                                   "url_type": 2, "download_scene": 0} for x in chunk],
+                "scene_type": 103}
+        r = call("trpc.qqntv2.richmedia.InnerProxy/BatchDownload", "0x9248_4", body)
+        assert r.get("retcode") == 0, r
+        for item in r["data"]["download_rsp"]:
+            if item.get("ret_code") == "0":
+                urlmap[item["batch_id"]] = item["url"].replace("\\/", "/")
+        time.sleep(0.3)
+    return urlmap
+
+def main():
+    code = sys.argv[1] if len(sys.argv) > 1 else "lP12Xr4Ua4"
+    outdir = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser(f"~/Downloads/qq闪传_{code}")
+    fsid, title = get_fileset_code(code)
+    print(f"fileset: {fsid}  标题: {title}")
+    files = get_file_list(fsid)
+    total = sum(f["size"] for f in files)
+    print(f"共 {len(files)} 个文件, {total/1e6:.1f} MB")
+    ids = [f["id"] for f in files]
+    urlmap = get_download_urls(ids)
+    os.makedirs(outdir, exist_ok=True)
+    ok = fail = 0
+    for f in files:
+        url = urlmap.get(f["id"])
+        dest = os.path.join(outdir, f["name"])
+        if not url:
+            print(f"  [跳过] {f['name']} (无URL)"); fail += 1; continue
+        if os.path.exists(dest) and os.path.getsize(dest) == f["size"]:
+            ok += 1; continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as fh:
+                while True:
+                    b = resp.read(1 << 20)
+                    if not b: break
+                    fh.write(b)
+            got = os.path.getsize(dest)
+            if got == f["size"]:
+                ok += 1; print(f"  [OK] {f['name']} ({got/1e6:.1f} MB)")
+            else:
+                fail += 1; print(f"  [大小不符] {f['name']} 期望{f['size']} 实际{got}")
+        except Exception as e:
+            fail += 1; print(f"  [失败] {f['name']}: {e}")
+    print(f"完成: 成功 {ok}, 失败 {fail}, 保存到 {outdir}")
+
+if __name__ == "__main__":
+    main()

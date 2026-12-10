@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""qq-shanchuan-card: 为 QQ 闪传链接生成本地卡片 (PNG + HTML)
+
+用法:
+  qq-shanchuan-card <code|url> [-o 输出目录] [--no-png] [--no-html]
+
+示例:
+  qq-shanchuan-card lP12Xr4Ua4
+  qq-shanchuan-card https://qfile.qq.com/q/lP12Xr4Ua4 -o ~/Pictures
+"""
+import base64, hmac, hashlib, html, io, json, os, random, re, sys, time, urllib.request
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+FONT_BOLD = "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc"
+FONT_REG = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
+
+def call(api, oidb, body):
+    payload = json.dumps(body)
+    nonce = str(random.randint(1, 10000)); ts = str(int(time.time()))
+    sign = hmac.new(b"9EB18BB9ED457684", (payload + nonce + ts).encode(), hashlib.sha1).hexdigest()
+    cmd, svc = oidb.split("_")
+    req = urllib.request.Request("https://qfile.qq.com/http2rpc/gotrpc/noauth/" + api,
+        data=payload.encode(),
+        headers={"Content-Type": "application/json",
+                 "x-oidb": f'{{"uint32_command":"{cmd}", "uint32_service_type":"{svc}"}}',
+                 "cookie": "uin=9000002;p_uin=9000002;",
+                 "x-device-id": "linuxshanchuan0000001",
+                 "User-Agent": UA,
+                 "x-qq-ar-nonce": nonce, "x-qq-ar-timestamp": ts, "x-qq-ar-signature": sign})
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+def code_from(arg):
+    m = re.search(r'/q/([A-Za-z0-9_-]+)', arg)
+    return m.group(1) if m else arg
+
+def code_to_fileset(code):
+    req = urllib.request.Request(f"https://qfile.qq.com/q/{code}", headers={"User-Agent": UA})
+    htmltxt = urllib.request.urlopen(req, timeout=20).read().decode()
+    s = htmltxt
+    fid = re.search(r'fileset_id\\?":\\?"([0-9a-f-]{36})', s)
+    if not fid:
+        raise RuntimeError("页面里找不到 fileset_id(链接可能已失效)")
+    return fid.group(1)
+
+def get_fileset(fsid):
+    r = call("trpc.file.FileFlashTrans/GetFileset", "0x93d3_1",
+             {"fileset_id": fsid, "scene_type": 103})
+    if r.get("retcode") != 0:
+        raise RuntimeError(f"GetFileset 失败: {r}")
+    return r["data"]["fileset"]
+
+def get_file_list(fsid):
+    files, page = [], None
+    for _ in range(30):
+        r = call("trpc.file.FileFlashTrans/GetFileList", "0x93d4_1",
+            {"fileset_id": fsid,
+             "req_infos": [{"parent_id": "", "req_depth": 1, "count": 50,
+                            "pagination_info": page,
+                            "filter_condition": {"file_category": 0, "exclude_deleted": True},
+                            "sort_conditions": [{"sort_field": 4, "sort_order": 2}, {"sort_field": 0, "sort_order": 1}]}],
+             "support_folder_status": True, "scene_type": 103})
+        if r.get("retcode") != 0:
+            break
+        for grp in r["data"].get("file_lists", []):
+            for f in grp.get("file_list", []):
+                if not f.get("is_dir"):
+                    files.append({"name": f["name"], "size": int(f.get("file_size", 0))})
+        grp0 = (r["data"].get("file_lists") or [{}])[0]
+        if grp0.get("is_end") is False and grp0.get("pagination_info"):
+            page = grp0["pagination_info"]
+        else:
+            break
+    return files
+
+def fetch_cover(fs, dest):
+    urls = ((fs.get("cover") or {}).get("urls") or [])
+    for u in urls:
+        url = u.get("url", "").replace("\\/", "/")
+        if not url:
+            continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            data = urllib.request.urlopen(req, timeout=30).read()
+            with open(dest, "wb") as fh:
+                fh.write(data)
+            return data
+        except Exception:
+            continue
+    return None
+
+def human(n):
+    n = float(n)
+    for unit in ["B", "KB", "MB", "GB"]:
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+
+def left_text(sec):
+    sec = int(sec)
+    d, rem = divmod(sec, 86400)
+    h = rem // 3600
+    if d >= 1:
+        return f"剩 {d} 天 {h} 小时"
+    if h >= 1:
+        return f"剩 {h} 小时"
+    return f"剩 {max(sec // 60, 1)} 分钟"
+
+# ---------------- PNG 卡片 ----------------
+def render_png(meta, cover_data, path):
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    W = 760
+    fb = lambda s: ImageFont.truetype(FONT_BOLD, s)
+    fr = lambda s: ImageFont.truetype(FONT_REG, s)
+    title_f, sub_f, body_f, small_f, tiny_f = fb(34), fr(24), fr(23), fr(20), fr(18)
+
+    PAD = 32
+    # 计算高度
+    cover_h = 0
+    cover_img = None
+    if cover_data:
+        try:
+            cover_img = Image.open(io.BytesIO(cover_data)).convert("RGB")
+            ratio = cover_img.height / cover_img.width
+            cover_h = min(int((W - 2 * PAD) * ratio), 340)
+        except Exception:
+            cover_img = None
+    files = meta["files"]
+    show = files[:10]
+    list_h = len(show) * 44 + (30 if len(files) > 10 else 0)
+    H = PAD + cover_h + (18 if cover_h else 0) + 46 + 34 + 30 + list_h + 70 + PAD
+
+    img = Image.new("RGB", (W, H), (26, 27, 33))
+    d = ImageDraw.Draw(img)
+    # 顶部蓝色渐变条
+    for y in range(6):
+        c = (18 + y * 4, 150 - y * 8, 245 - y * 10)
+        d.line([(0, y), (W, y)], fill=c)
+
+    y = PAD
+    if cover_img:
+        # 圆角封面
+        cw = W - 2 * PAD
+        ch = cover_h
+        cover = cover_img.copy()
+        # 居中裁剪到目标比例
+        if cover.width / cover.height > cw / ch:
+            nw = int(cover.height * cw / ch)
+            cover = cover.crop(((cover.width - nw) // 2, 0, (cover.width + nw) // 2, cover.height))
+        else:
+            nh = int(cover.width * ch / cw)
+            cover = cover.crop((0, (cover.height - nh) // 2, cover.width, (cover.height + nh) // 2))
+        cover = cover.resize((cw, ch), Image.LANCZOS)
+        mask = Image.new("L", (cw, ch), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, cw, ch], 16, fill=255)
+        img.paste(cover, (PAD, y), mask)
+        y += ch + 18
+    # 标题
+    title = meta["title"]
+    d.text((PAD, y), title, font=title_f, fill=(240, 242, 245))
+    y += 46
+    # 副标题: 来自 + 统计
+    sub = f"来自「{meta['sender']}」的闪传 · {meta['count']} 个文件 · {human(meta['total'])}"
+    d.text((PAD, y), sub, font=sub_f, fill=(18, 150, 245))
+    y += 30 + 14
+    # 文件列表
+    for f in show:
+        d.rounded_rectangle([PAD, y + 8, PAD + 30, y + 38], 8, fill=(42, 44, 54))
+        d.text((PAD + 7, y + 11), "文", font=fr(17), fill=(18, 150, 245))
+        name = f["name"]
+        while d.textlength(name, font=body_f) > W - 2 * PAD - 150 and len(name) > 4:
+            name = name[:-2] + "…"
+        d.text((PAD + 44, y + 10), name, font=body_f, fill=(220, 222, 228))
+        sz = human(f["size"])
+        d.text((W - PAD - d.textlength(sz, font=small_f), y + 13), sz, font=small_f, fill=(140, 143, 152))
+        y += 44
+    if len(files) > 10:
+        d.text((PAD + 44, y + 2), f"…… 等共 {len(files)} 个文件", font=small_f, fill=(140, 143, 152))
+        y += 30
+    y += 16
+    # 底部: 链接 + 有效期
+    d.line([(PAD, y), (W - PAD, y)], fill=(52, 54, 64), width=1)
+    y += 14
+    foot = f"qfile.qq.com/q/{meta['code']}   ·   {left_text(meta['left_time'])}有效"
+    d.text((PAD, y), foot, font=tiny_f, fill=(120, 123, 132))
+    img.save(path)
+
+# ---------------- HTML 卡片 ----------------
+def render_html(meta, cover_data, path):
+    cover_b64 = base64.b64encode(cover_data).decode() if cover_data else ""
+    rows = "\n".join(
+        f'<div class="f"><span class="ico">文</span><span class="name">{html.escape(f["name"])}</span>'
+        f'<span class="sz">{human(f["size"])}</span></div>' for f in meta["files"][:10])
+    more = f'<div class="more">…… 等共 {meta["count"]} 个文件</div>' if meta["count"] > 10 else ""
+    cover_tag = f'<img class="cover" src="data:image/jpeg;base64,{cover_b64}">' if cover_b64 else ""
+    doc = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(meta['title'])} · QQ闪传</title>
+<style>
+body{{margin:0;background:#12131a;display:flex;justify-content:center;padding:40px 12px;
+font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif}}
+.card{{width:400px;background:#1f2129;border-radius:20px;overflow:hidden;
+box-shadow:0 8px 40px rgba(0,0,0,.5);border-top:4px solid #1296f5}}
+.cover{{width:100%;max-height:260px;object-fit:cover;display:block}}
+.body{{padding:20px 22px 18px}}
+h1{{margin:0 0 8px;font-size:20px;color:#f0f2f5;line-height:1.4}}
+.sub{{color:#1296f5;font-size:14px;margin-bottom:14px}}
+.f{{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid #2a2c36}}
+.ico{{flex:none;width:26px;height:26px;border-radius:7px;background:#2a2c36;color:#1296f5;
+font-size:14px;display:flex;align-items:center;justify-content:center}}
+.name{{flex:1;color:#dcdde4;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.sz{{flex:none;color:#8c8f98;font-size:13px}}
+.more{{color:#8c8f98;font-size:13px;padding:8px 0}}
+.foot{{display:flex;justify-content:space-between;align-items:center;margin-top:16px}}
+a{{color:#1296f5;font-size:13px;text-decoration:none}}
+.exp{{color:#787b84;font-size:12px}}
+</style></head><body>
+<div class="card">{cover_tag}
+<div class="body">
+<h1>{html.escape(meta['title'])}</h1>
+<div class="sub">来自「{html.escape(meta['sender'])}」的闪传 · {meta['count']} 个文件 · {human(meta['total'])}</div>
+{rows}{more}
+<div class="foot"><a href="https://qfile.qq.com/q/{meta['code']}" target="_blank">qfile.qq.com/q/{meta['code']}</a>
+<span class="exp">{left_text(meta['left_time'])}有效</span></div>
+</div></div></body></html>"""
+    with open(path, "w") as fh:
+        fh.write(doc)
+
+def main():
+    args = [a for a in sys.argv[1:]]
+    outdir = os.path.expanduser("~/Pictures")
+    want_png = want_html = True
+    if "-o" in args:
+        i = args.index("-o"); outdir = os.path.expanduser(args[i + 1]); del args[i:i + 2]
+    if "--no-png" in args: want_png = False; args.remove("--no-png")
+    if "--no-html" in args: want_html = False; args.remove("--no-html")
+    if not args:
+        print(__doc__); sys.exit(1)
+    code = code_from(args[0])
+    fsid = code_to_fileset(code)
+    fs = get_fileset(fsid)
+    files = get_file_list(fsid)
+    senders = [re.sub(r'[\u3000\u3164\u200b\u2060\ufeff\s]', '', u.get("nickname", "")) for u in fs.get("uploaders", [])]
+    sender = next((s for s in senders if s), "好友")
+    meta = {
+        "code": code,
+        "title": fs.get("name") or code,
+        "sender": sender,
+        "count": int(fs.get("total_file_count") or len(files)),
+        "total": int(fs.get("total_file_size") or sum(f["size"] for f in files)),
+        "left_time": int(fs.get("left_time") or 0),
+        "files": files,
+    }
+    os.makedirs(outdir, exist_ok=True)
+    stem = os.path.join(outdir, f"闪传_{code}")
+    cover_data = fetch_cover(fs, os.path.join(outdir, f"闪传_{code}_cover.jpg"))
+    outs = []
+    if want_png:
+        p = stem + ".png"
+        render_png(meta, cover_data, p); outs.append(p)
+    if want_html:
+        p = stem + ".html"
+        render_html(meta, cover_data, p); outs.append(p)
+    print(f"标题: {meta['title']}")
+    print(f"来自: {sender}  |  {meta['count']} 个文件  |  {human(meta['total'])}  |  {left_text(meta['left_time'])}有效")
+    for p in outs:
+        print("已生成:", p)
+
+if __name__ == "__main__":
+    main()
