@@ -1,5 +1,6 @@
 /*
  * 后台线程：QQ 复制时把内容放到 Wayland 剪贴板，QQ 粘贴时从 Wayland 剪贴板取。
+ * 另外开一个本地 socket，让本项目注入 QQ 主进程的 JS（inject/）也能把内容放到剪贴板，见「外部写入」。
  *
  * 只有这个线程使用自己的 X 连接和 Wayland 连接。读写管道交给短命的辅助线程：
  * QQ 粘贴时在主线程上一直等应答，这里被哪个慢程序拖住，QQ 的界面就跟着卡住。
@@ -12,7 +13,11 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -205,6 +210,8 @@ static int cache_find(const char *target)
 static long qq_data(const char *target, unsigned char **out)
 {
     int c = cache_find(target);
+    if (c < 0 && (cb_write_only || source_owner == None))
+        return -1;
     if (c < 0)
         return cb_x11_fetch(source_owner, cb_x11_atom(target), out);
     *out = malloc(cache[c].len + 1);
@@ -493,6 +500,206 @@ static void finish_reads(void)
     }
 }
 
+/* ---------------- 外部写入 ----------------
+ *
+ * QQ 主进程里 Electron 的 clipboard（原生 Wayland 的 wl_data_device）写进去的内容，在别的程序里
+ * 粘贴不到；闪传卡片（inject/flashcard.cjs）复制图片、链接时就改走这里，用 data-control 放上去，
+ * 跟 QQ 自己复制的内容一样由缓存提供。
+ *
+ * socket：$XDG_RUNTIME_DIR/linuxqq-wayland-fix/clip-<pid>.sock（0600）。协议：客户端先发一行
+ * 「MIME<TAB>MIME…\n」，后面跟数据，写完 shutdown(SHUT_WR)；本线程放好后回「ok\n」或「error …\n」。
+ * 文本（text/plain…）会同时按 UTF8_STRING 等名字提供，QQ 自己粘贴也走得通。
+ */
+#define EXT_TIMEOUT_MS 10000
+static char ext_path[108];
+static int ext_fd = -1;
+
+struct ext_job {
+    int fd, ok;
+    struct cb_mimes mimes;
+    unsigned char *data;
+    long len;
+    struct ext_job *next;
+};
+static pthread_mutex_t ext_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct ext_job *ext_done;
+
+static void ext_unlink(void)
+{
+    if (ext_path[0])
+        unlink(ext_path);
+}
+
+static int ext_open(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt || !*rt)
+        return -1;
+    char dir[96];
+    if (snprintf(dir, sizeof(dir), "%s/linuxqq-wayland-fix", rt) >= (int)sizeof(dir))
+        return -1;
+    mkdir(dir, 0700);
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    if (snprintf(a.sun_path, sizeof(a.sun_path), "%s/clip-%d.sock", dir, (int)getpid()) >= (int)sizeof(a.sun_path))
+        return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return -1;
+    unlink(a.sun_path);
+    mode_t old = umask(077);
+    int r = bind(fd, (struct sockaddr *)&a, sizeof(a));
+    umask(old);
+    if (r < 0 || listen(fd, 4) < 0) {
+        close(fd);
+        return -1;
+    }
+    memcpy(ext_path, a.sun_path, sizeof(ext_path));
+    atexit(ext_unlink);
+    return fd;
+}
+
+/* 辅助线程：读完一次写入（或超时、超限）后交给后台线程 */
+static void *ext_reader(void *arg)
+{
+    struct ext_job *j = arg;
+    size_t cap = 65536, len = 0;
+    unsigned char *buf = malloc(cap);
+    struct timespec end = deadline(EXT_TIMEOUT_MS);
+    int eof = 0;
+    while (buf) {
+        int left = ms_left(&end);
+        struct pollfd p = { j->fd, POLLIN, 0 };
+        int pr = left > 0 ? poll(&p, 1, left) : 0;
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr <= 0)
+            break;
+        if (len == cap) {
+            if (cap >= (size_t)CACHE_LIMIT)
+                break;
+            unsigned char *nb = realloc(buf, cap * 2);
+            if (!nb)
+                break;
+            buf = nb;
+            cap *= 2;
+        }
+        ssize_t n = read(j->fd, buf + len, cap - len);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN))
+            continue;
+        if (n <= 0) {
+            eof = n == 0;
+            break;
+        }
+        len += n;
+    }
+    unsigned char *nl = eof && buf ? memchr(buf, '\n', len) : NULL;
+    if (nl) {
+        *nl = 0;
+        char *save = NULL;
+        for (char *m = strtok_r((char *)buf, "\t", &save); m; m = strtok_r(NULL, "\t", &save))
+            if (*m && strlen(m) < 256)
+                cb_mimes_add(&j->mimes, m);
+        j->len = (long)(len - (nl + 1 - buf));
+        j->data = malloc(j->len + 1);
+        if (j->data) {
+            memcpy(j->data, nl + 1, j->len);
+            j->data[j->len] = 0;
+            j->ok = j->mimes.n > 0;
+        }
+    }
+    free(buf);
+    pthread_mutex_lock(&ext_mu);
+    j->next = ext_done;
+    ext_done = j;
+    pthread_mutex_unlock(&ext_mu);
+    cb_wake();
+    return NULL;
+}
+
+static void ext_accept(void)
+{
+    for (;;) {
+        int c = accept4(ext_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (c < 0)
+            return;
+        struct ext_job *j = calloc(1, sizeof(*j));
+        j->fd = c;
+        if (spawn(ext_reader, j) < 0) {
+            close(c);
+            free(j);
+        }
+    }
+}
+
+static void ext_reply(int fd, const char *msg)
+{
+    (void)!write(fd, msg, strlen(msg));
+    close(fd);
+}
+
+/* 后台线程：把读好的内容放到剪贴板上 */
+static void ext_apply(struct ext_job *j)
+{
+    if (!j->ok)
+        return ext_reply(j->fd, "error bad request\n");
+    /* QQ 之前复制的内容不再是剪贴板的主人：它再粘贴时就从 Wayland（也就是这里放的内容）取 */
+    Window w = cb_qq_lost(cb_copy_generation());
+    if (w != None)
+        cb_x11_clear(w);
+    cache_clear();
+    source_owner = None;
+    source_generation = cb_copy_generation();
+    struct cb_mimes offer = { 0 };
+    int text = 0;
+    for (int i = 0; i < j->mimes.n; ++i) {
+        const char *m = j->mimes.v[i];
+        cb_mimes_add(&offer, m);
+        if (cb_is_text_name(m))
+            text = 1;
+        else if (cache_find(m) < 0 && n_cache < MAX_MIMES) {
+            cache[n_cache].target = strdup(m);
+            cache[n_cache].data = malloc(j->len + 1);
+            memcpy(cache[n_cache].data, j->data, j->len + 1);
+            cache[n_cache].len = j->len;
+            ++n_cache;
+        }
+    }
+    if (text) {   /* cb_on_send 对所有文本格式都按 UTF8_STRING 取 */
+        static const char *const names[] = { "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT" };
+        for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+            cb_mimes_add(&offer, names[i]);
+        if (n_cache < MAX_MIMES) {
+            cache[n_cache].target = strdup("UTF8_STRING");
+            cache[n_cache].data = j->data;
+            cache[n_cache].len = j->len;
+            ++n_cache;
+            j->data = NULL;
+        }
+    }
+    int r = cb_wl_set_source(&offer);
+    char list[512];
+    cb_mimes_join(&offer, list, sizeof(list));
+    LOG("injected -> Wayland (%ld bytes): %s", j->len, list);
+    cb_mimes_clear(&offer);
+    ext_reply(j->fd, r == 0 ? "ok\n" : "error no data-control device\n");
+}
+
+static void ext_finish(void)
+{
+    pthread_mutex_lock(&ext_mu);
+    struct ext_job *j = ext_done;
+    ext_done = NULL;
+    pthread_mutex_unlock(&ext_mu);
+    while (j) {
+        struct ext_job *next = j->next;
+        ext_apply(j);
+        cb_mimes_clear(&j->mimes);
+        free(j->data);
+        free(j);
+        j = next;
+    }
+}
+
 /* ---------------- 主循环 ---------------- */
 
 void *cb_worker(void *arg)
@@ -502,16 +709,26 @@ void *cb_worker(void *arg)
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL);
 
-    int xfd = cb_x11_open();
-    if (xfd < 0) {
-        LOG("cannot connect to X11 (DISPLAY=%s)", getenv("DISPLAY"));
-        return NULL;
+    int xfd = -1;
+    if (!cb_write_only) {
+        xfd = cb_x11_open();
+        if (xfd < 0) {
+            LOG("cannot connect to X11 (DISPLAY=%s)", getenv("DISPLAY"));
+            return NULL;
+        }
     }
     int wfd = cb_wl_open();
     if (wfd < 0)
         return NULL;
-    cb_go_native(cb_xwin, cb_A_CLIPBOARD);
-    LOG("ready (pid %d, %s): QQ's clipboard is the Wayland clipboard", (int)getpid(), cb_wl_protocol());
+    if (cb_write_only) {
+        LOG("write-only (KDE, pid %d, %s): QQ's own clipboard is left to KWin", (int)getpid(), cb_wl_protocol());
+    } else {
+        cb_go_native(cb_xwin, cb_A_CLIPBOARD);
+        LOG("ready (pid %d, %s): QQ's clipboard is the Wayland clipboard", (int)getpid(), cb_wl_protocol());
+    }
+    ext_fd = ext_open();
+    if (ext_fd < 0)
+        LOG("cannot open the clipboard socket for injected JS");
 
     uint32_t seen = cb_copy_generation();
     for (;;) {
@@ -519,12 +736,13 @@ void *cb_worker(void *arg)
             wl_display_dispatch_pending(cb_wdpy);
         wl_display_flush(cb_wdpy);
 
-        struct pollfd p[3] = {
+        struct pollfd p[4] = {
             { wfd, POLLIN, 0 },
             { cb_wake_fd(), POLLIN, 0 },
             { xfd, POLLIN, 0 },
+            { ext_fd, POLLIN, 0 },
         };
-        int r = poll(p, 3, XPending(cb_xdpy) ? 0 : -1);
+        int r = poll(p, ext_fd >= 0 ? 4 : 3, cb_xdpy && XPending(cb_xdpy) ? 0 : -1);
         if (r > 0 && (p[0].revents & POLLIN))
             wl_display_read_events(cb_wdpy);
         else
@@ -538,13 +756,17 @@ void *cb_worker(void *arg)
             char buf[64];
             (void)!read(cb_wake_fd(), buf, sizeof(buf));
         }
-        cb_x11_drain();
+        if (cb_xdpy)
+            cb_x11_drain();
 
         uint32_t g = cb_copy_generation();
         if (g != seen) {
             seen = g;
             on_qq_copy(g);
         }
+        if (ext_fd >= 0 && (p[3].revents & POLLIN))
+            ext_accept();
+        ext_finish();
         finish_reads();
         struct cb_request req;
         while (cb_pop_request(&req))

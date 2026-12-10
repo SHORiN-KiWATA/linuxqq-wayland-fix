@@ -26,6 +26,7 @@
 #   QQ_SCREENSHOT_KDE=0       关闭 KDE 的 KWin ScreenShot2 截图路径（排查问题用）
 #   QQ_BORDER_FIX_DISABLE=1   关闭窗口修补（共享边框隐藏、截图覆盖层标题与全屏、视频转系统播放器；排查问题用）
 #   QQ_PTT_FIX_DISABLE=1      关闭语音消息播放（QQ 里的语音照旧显示「暂不支持该功能」）
+#   QQ_FLASHCARD_DISABLE=1    关闭闪传卡片（闪传照旧显示成一段 qfile.qq.com 链接）
 #   QQ_WAYLAND_FIX_VIDEO_PLAYER  QQ 播不了的视频（HEVC/H.265、10bit H.264、mkv 等，原本黑屏）交给谁：
 #                             auto（默认，有默认视频播放器就交给它）| system | qq（不转，保持黑屏）
 
@@ -428,7 +429,8 @@ watch_angle_vulkan() {
 }
 
 # KDE Plasma 自带 XWayland↔Wayland 剪贴板同步（KWin/Klipper），与我们的桥冲突会让 QQ 崩溃，
-# 所以 KDE 上默认不预加载剪贴板修复；QQ_CLIPBOARD_FIX_FORCE=1 可强制启用。
+# 所以 KDE 上默认不启用剪贴板修复；QQ_CLIPBOARD_FIX_FORCE=1 可强制启用。
+# 闪传卡片开着时 KDE 上仍预加载它，库自己进入只写模式：不碰 X11 剪贴板，只给闪传写系统剪贴板。
 clipboard_auto_disabled() {
     [[ -z "${QQ_CLIPBOARD_FIX_FORCE:-}" ]] || return 1
     [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* || -n "${KDE_FULL_SESSION:-}" ]]
@@ -462,9 +464,17 @@ ptt_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" && -x "$LIBDIR/qq-ptt-decode" ]]
 }
 
+# 闪传卡片：同样走 inject/main.cjs，只要入口在、没被关掉就启用。
+flashcard_enabled() {
+    [[ -z "${QQ_FLASHCARD_DISABLE:-}" || "${QQ_FLASHCARD_DISABLE}" == 0 ]] &&
+        [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
+}
+
+inject_enabled() { ptt_enabled || flashcard_enabled; }
+
 clipboard_state() {
     if clipboard_auto_disabled; then
-        echo "off(kde)"
+        flashcard_enabled && echo "write-only(kde)" || echo "off(kde)"
     elif [[ -n "${QQ_CLIPBOARD_FIX_DISABLE:-}" && "${QQ_CLIPBOARD_FIX_DISABLE}" != 0 ]]; then
         echo off
     else
@@ -631,6 +641,7 @@ doctor() {
     [[ -r "$SCREENSHARE_LIB" ]] && pass "屏幕共享修复: $SCREENSHARE_LIB" || bad "找不到 $SCREENSHARE_LIB"
     if clipboard_auto_disabled; then
         note "剪贴板修复: KDE 默认禁用（Plasma 自带同步，QQ 剪贴板照常可用；QQ_CLIPBOARD_FIX_FORCE=1 强制启用）"
+        flashcard_enabled && note "  └ 仍以只写模式加载：只用于闪传复制图片/链接到系统剪贴板"
     elif [[ -r "$CLIPBOARD_LIB" ]]; then
         pass "剪贴板修复: $CLIPBOARD_LIB"
     else
@@ -683,6 +694,13 @@ doctor() {
         note "语音消息播放: 已由 QQ_PTT_FIX_DISABLE 关闭"
     else
         note "语音消息播放: 缺少 $INJECT_LIB、$INJECT_ENTRY 或 $LIBDIR/qq-ptt-decode，未启用"
+    fi
+    if flashcard_enabled; then
+        pass "闪传卡片: 已启用"
+    elif [[ -n "${QQ_FLASHCARD_DISABLE:-}" && "${QQ_FLASHCARD_DISABLE}" != 0 ]]; then
+        note "闪传卡片: 已由 QQ_FLASHCARD_DISABLE 关闭"
+    else
+        note "闪传卡片: 缺少 $INJECT_LIB 或 $INJECT_ENTRY，未启用"
     fi
     case "$(video_player_mode)" in
         system)
@@ -958,12 +976,13 @@ export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
 
 preload=""
 for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$INJECT_LIB"; do
-    [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && continue
-    [[ "$lib" == "$INJECT_LIB" ]] && ! ptt_enabled && continue
+    [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && ! flashcard_enabled && continue
+    [[ "$lib" == "$INJECT_LIB" ]] && ! inject_enabled && continue
     [[ -r "$lib" ]] && preload="${preload:+$preload:}$lib"
 done
-# libqq-inject.so 让 QQ 主进程先加载这个入口（语音消息播放），再照常启动
-ptt_enabled && export QQ_WAYLAND_FIX_INJECT="$INJECT_ENTRY"
+# libqq-inject.so 让 QQ 主进程先加载这个入口（语音消息播放、闪传卡片），再照常启动
+inject_enabled && export QQ_WAYLAND_FIX_INJECT="$INJECT_ENTRY"
+ptt_enabled || export QQ_PTT_FIX_DISABLE=1   # 入口据此跳过语音修复（比如缺 qq-ptt-decode）
 export LD_PRELOAD="$preload${LD_PRELOAD:+:$LD_PRELOAD}"
 
 # XDG_SESSION_TYPE=x11：让 QQ 界面与音视频 SDK 不拦截共享；
@@ -987,7 +1006,7 @@ if restrict_vulkan_icds; then
 fi
 
 keep_crash_records
-{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state) video=$QQ_WAYLAND_FIX_VIDEO_PLAYER ptt=$(ptt_enabled && echo on || echo off)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
+{ echo "=== linuxqq-wayland-fix $VERSION $(date '+%F %T') $QQ $* angle=$(angle_mode) icd=$icd_note clipboard=$(clipboard_state) video=$QQ_WAYLAND_FIX_VIDEO_PLAYER ptt=$(ptt_enabled && echo on || echo off) flashcard=$(flashcard_enabled && echo on || echo off)"; } >"$LOG" 2>/dev/null || LOG=/dev/null
 
 # auto 选了 vulkan 时盯住启动阶段（见 angle_fallback_key）。用双重 fork 脱离 QQ：
 # 监视进程不做 QQ 的子进程，退出时不会在 QQ 下面留僵尸。
