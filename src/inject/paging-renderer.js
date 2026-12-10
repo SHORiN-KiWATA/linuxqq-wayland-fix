@@ -17,6 +17,10 @@
     const SELECTED = 'qqfix-paging-selected';
     const FADE = 'qqfix-paging-fade';
     const ACTIVE = 'qqfix-menu-active';
+    // 键盘执行菜单时只允许安全的项；删除/撤回这类会改服务器状态的操作一律跳过，
+    // 避免一次误按把消息删掉或撤回。
+    const DANGER_LABEL = /删除|撤回|清空|清屏|举报/;
+    let warnedNoList = false;
     const FADE_DELAY = 10000;   // 选中后 10 秒没操作就开始淡出
     const FADE_TIME = 800;      // 淡出动画时长
 
@@ -281,13 +285,17 @@
                 event.preventDefault();
                 event.stopPropagation();
                 const item = menuItems[menuIndex];
-                if (item) {
-                    item.click();
-                    menu = null;
-                    menuItems = [];
-                    menuIndex = -1;
-                    menuOurs = false;
+                if (!item) return;
+                const label = (item.innerText || '').trim();
+                if (DANGER_LABEL.test(label)) {
+                    console.log('[qq-paging] 跳过危险菜单项:', label);
+                    return;   // 不执行，菜单保持打开
                 }
+                item.click();
+                menu = null;
+                menuItems = [];
+                menuIndex = -1;
+                menuOurs = false;
                 return;
             }
             if (key === 'Escape') {
@@ -320,6 +328,14 @@
 
         if (key !== 'PageUp' && key !== 'PageDown' && key !== 'Enter') return;
         if (editing(event.target) || editing(document.activeElement)) return;
+
+        if ((key === 'PageUp' || key === 'PageDown') && !visibleItems().length) {
+            if (!warnedNoList) {
+                console.log('[qq-paging] 当前页面没有消息列表，按键被忽略');
+                warnedNoList = true;
+            }
+            return;
+        }
 
         if (key === 'Enter') {
             const handled = event.shiftKey ? clickSelected() : openContextMenu();
