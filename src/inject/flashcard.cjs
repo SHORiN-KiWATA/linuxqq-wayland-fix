@@ -20,7 +20,7 @@
 //   QQ_FLASHCARD_DOM_DEBUG=1  打印聊天窗口里闪传链接附近的 DOM 结构（排查插入位置用）
 'use strict';
 
-const { app, shell } = require('electron');
+const { app, shell, dialog, clipboard, nativeImage, BrowserWindow } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -281,6 +281,45 @@ async function downloadFiles(code, wc) {
     }
 }
 
+// ---------- 单个文件的右键操作 ----------
+const COPY_MAX = 50 << 20;
+
+async function fileAction(wc, a) {
+    const toast = msg => { if (!wc.isDestroyed()) wc.executeJavaScript(`window.__qqFlashcardToast && window.__qqFlashcardToast(${JSON.stringify(msg)})`).catch(() => {}); };
+    try {
+        if (a.op === 'copylink') {
+            clipboard.writeText(`https://qfile.qq.com/q/${a.code}`);
+            return toast('已复制闪传链接');
+        }
+        const { files } = await getDetail(a.code);
+        const f = files[a.idx];
+        if (!f) throw new Error('找不到这个文件');
+        const url = (await getUrls([f.physId]))[f.physId];
+        if (!url) throw new Error('取不到下载地址');
+        if (a.op === 'copy') {
+            if (f.size > COPY_MAX) throw new Error('图片太大，请用「另存为」');
+            const res = await fetch(url, { headers: { 'User-Agent': UA } });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const img = nativeImage.createFromBuffer(Buffer.from(await res.arrayBuffer()));
+            if (img.isEmpty()) throw new Error('这种图片格式不能复制，请用「另存为」');
+            clipboard.writeImage(img);
+            return toast('已复制图片');
+        }
+        if (a.op === 'saveas') {
+            const win = BrowserWindow.fromWebContents(wc);
+            const opts = { defaultPath: path.join(downloadRoot(), safeName(f.name, new Set())) };
+            const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+            if (r.canceled || !r.filePath) return;
+            toast('正在保存…');
+            await downloadOne(url, r.filePath, () => {});
+            return toast('已保存到 ' + r.filePath);
+        }
+    } catch (error) {
+        log('文件操作失败', a.op, a.code, errMsg(error));
+        toast('操作失败：' + errMsg(error));
+    }
+}
+
 // ---------- 注入 + 轮询 ----------
 function install() {
     if (process.env.QQ_FLASHCARD_DISABLE && process.env.QQ_FLASHCARD_DISABLE !== '0') {
@@ -316,6 +355,9 @@ function install() {
             const dir = downloadDir(code);
             if (fs.existsSync(dir)) shell.openPath(dir).then(e => e && log('打开目录失败', e));
         }
+        for (const a of Array.isArray(r.actions) ? r.actions : [])
+            if (a && ['copy', 'saveas', 'copylink'].includes(a.op) && typeof a.code === 'string' && CODE_RE.test(a.code) &&
+                Number.isInteger(a.idx)) fileAction(wc, a);
         for (const code of codes(r.browse))
             shell.openExternal(`https://qfile.qq.com/q/${code}`).catch(error => log('打开浏览器失败', errMsg(error)));
     }

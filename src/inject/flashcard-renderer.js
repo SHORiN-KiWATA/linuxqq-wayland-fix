@@ -19,7 +19,7 @@
     const BUBBLE_SEL = '.msg-content-container';
     const HIDE_IF_REST_UNDER = 40;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
 
-    const q = { meta: new Set(), open: [], download: [], reveal: [] };
+    const q = { meta: new Set(), open: [], download: [], reveal: [], actions: [] };
     const metas = new Map();       // code -> meta
     const progress = new Map();    // code -> 最近一次进度
     const entries = new Map();     // 气泡/锚点元素 -> {code, card, hidden}
@@ -194,6 +194,17 @@
 .qq-fc-vbtn[hidden]{display:none}
 .qq-fc-vload{position:absolute;width:28px;height:28px;border-radius:50%;border:2px solid rgba(255,255,255,.2);
   border-top-color:#fff;animation:qq-fc-rot .8s linear infinite}
+.qq-fc-menu{position:fixed;z-index:2147483647;min-width:148px;padding:4px;border-radius:8px;background:var(--qfc-bg);
+  color:var(--qfc-text);font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.28),0 0 0 1px var(--qfc-line);
+  animation:qq-fc-fade .08s ease-out;user-select:none;
+  --qfc-line:color-mix(in srgb,var(--qfc-text) 10%,transparent);--qfc-hover:color-mix(in srgb,var(--qfc-bg) 90%,var(--qfc-text))}
+.qq-fc-mi{display:flex;align-items:center;gap:10px;height:32px;padding:0 12px 0 10px;border-radius:5px;cursor:pointer;white-space:nowrap}
+.qq-fc-mi:hover{background:var(--qfc-hover)}
+.qq-fc-mi svg{width:16px;height:16px;flex:0 0 16px;opacity:.85}
+.qq-fc-msep{height:1px;margin:4px 6px;background:var(--qfc-line)}
+.qq-fc-toast{position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:2147483647;max-width:70vw;
+  padding:9px 16px;border-radius:8px;background:rgba(0,0,0,.78);color:#fff;font-size:13px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;pointer-events:none;animation:qq-fc-fade .12s ease-out}
 @keyframes qq-fc-fade{from{opacity:0}}
 @keyframes qq-fc-pop{from{opacity:0;transform:scale(.97)}}
 `;
@@ -361,7 +372,8 @@
         modal = null;
     }
     document.addEventListener('keydown', e => {
-        if (viewer) {
+        if (menu && e.key === 'Escape') closeMenu();
+        else if (viewer) {
             if (e.key === 'Escape') closeViewer();
             else if (e.key === 'ArrowLeft') stepViewer(-1);
             else if (e.key === 'ArrowRight') stepViewer(1);
@@ -376,6 +388,64 @@
         if (e.target instanceof Element && e.target.closest('.qq-fc-card,.qq-fc-mask,.qq-fc-viewer')) e.preventDefault();
     }, true);
 
+    // ---------- 右键菜单（弹窗里的文件、大图预览） ----------
+    let menu = null;
+    const MI = {
+        copy: ['复制图片', '<rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/>'],
+        saveas: ['另存为…', '<path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M2.5 11v1.5A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5V11"/>'],
+        copylink: ['复制闪传链接', '<path d="M6.5 9.5l3-3M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/>'],
+    };
+    function closeMenu() { if (menu) { menu.remove(); menu = null; } }
+    function openMenu(x, y, code, file) {
+        closeMenu();
+        const ops = [];
+        if (file) { if (file.url) ops.push('copy'); ops.push('saveas', '-'); }
+        ops.push('copylink');
+        menu = document.createElement('div');
+        menu.className = 'qq-fc-menu';
+        menu.innerHTML = ops.map(op => op === '-' ? '<div class="qq-fc-msep"></div>' :
+            `<div class="qq-fc-mi" data-op="${op}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${MI[op][1]}</svg>${MI[op][0]}</div>`).join('');
+        skin(menu, othersBubble(), false);
+        menu.querySelectorAll('[data-op]').forEach(el => el.addEventListener('click', e => {
+            e.stopPropagation();
+            q.actions.push({ op: el.dataset.op, code, idx: file ? file.idx : -1 });
+            closeMenu();
+        }));
+        document.body.appendChild(menu);
+        const r = menu.getBoundingClientRect();
+        menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
+        menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    }
+    document.addEventListener('mousedown', e => { if (!(menu && menu.contains(e.target))) closeMenu(); }, true);
+    addEventListener('blur', closeMenu);
+    addEventListener('wheel', closeMenu, { passive: true, capture: true });
+    // 弹窗和预览里的右键都由这里接管，不让 QQ 弹它自己的菜单
+    document.addEventListener('contextmenu', e => {
+        if (!(e.target instanceof Element) || !modal) return;
+        const inViewer = e.target.closest('.qq-fc-viewer');
+        if (!inViewer && !e.target.closest('.qq-fc-mask')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const files = (modal.detail && modal.detail.files) || [];
+        let file = null;
+        if (inViewer) {
+            if (e.target.tagName === 'IMG') file = viewer.list[viewer.i];
+        } else {
+            const item = e.target.closest('[data-idx]');
+            if (item) file = { ...files[+item.dataset.idx], idx: +item.dataset.idx };
+        }
+        openMenu(e.clientX, e.clientY, modal.code, file);
+    }, true);
+
+    let toastEl = null, toastTimer = 0;
+    function toast(msg) {
+        if (!toastEl) { toastEl = document.createElement('div'); toastEl.className = 'qq-fc-toast'; }
+        toastEl.textContent = msg;
+        document.body.appendChild(toastEl);
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.remove(), 2600);
+    }
+
     // ---------- 大图预览 ----------
     let viewer = null;   // {el, list, i}
     const ARROW = d => `<svg viewBox="0 0 16 16" width="18" height="18"><path d="${d}" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -386,7 +456,7 @@
         el.innerHTML = `<div class="qq-fc-vload"></div><img referrerpolicy="no-referrer" alt="" draggable="false">` +
             `<div class="qq-fc-vbtn prev">${ARROW('M10 3 5 8l5 5')}</div><div class="qq-fc-vbtn next">${ARROW('M6 3l5 5-5 5')}</div>` +
             `<div class="qq-fc-vbtn close">${X_ICON}</div><div class="qq-fc-vbar"></div>`;
-        el.addEventListener('mousedown', e => { if (e.target === el) closeViewer(); });
+        el.addEventListener('mousedown', e => { if (e.button === 0 && e.target === el) closeViewer(); });
         el.querySelector('.prev').addEventListener('click', () => stepViewer(-1));
         el.querySelector('.next').addEventListener('click', () => stepViewer(1));
         el.querySelector('.close').addEventListener('click', closeViewer);
@@ -414,6 +484,7 @@
         showViewer();
     }
     function closeViewer() {
+        closeMenu();
         if (!viewer) return;
         viewer.el.remove();
         viewer = null;
@@ -426,7 +497,7 @@
         const mask = document.createElement('div');
         mask.className = 'qq-fc-mask';
         skin(mask, othersBubble(), false);
-        mask.addEventListener('mousedown', e => { if (e.target === mask) closeModal(); });
+        mask.addEventListener('mousedown', e => { if (e.button === 0 && e.target === mask) closeModal(); });
         document.body.appendChild(mask);
         modal = { code, mask, detail: null };
         renderModal();
@@ -459,7 +530,7 @@
             const pic = f => f.url ? coverHtml(f.url, f.name) : `<div class="qq-fc-icon">${fileIcon(f.name)}</div>`;
             mask.classList.toggle('qq-fc-grid-mode', grid);
             const viewable = files.filter(f => f.url);
-            const vattr = f => f.url ? ` data-view="${viewable.indexOf(f)}"` : '';
+            const vattr = f => ` data-idx="${files.indexOf(f)}"` + (f.url ? ` data-view="${viewable.indexOf(f)}"` : '');
             body = !files.length ? '<div class="qq-fc-empty">没有文件</div>' : grid
                 ? '<div class="qq-fc-grid">' + files.map(f =>
                     `<div class="qq-fc-tile" title="${esc(f.name)}"${vattr(f)}><div class="qq-fc-thumb">${pic(f)}</div>` +
@@ -491,7 +562,7 @@
             (foot ? `<div class="qq-fc-foot2">${foot}</div>` : '') + '</div>';
         wireImgs(mask);
         mask.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => act(el.dataset.act, code)));
-        const viewable = ((d && d.files) || []).filter(f => f.url);
+        const viewable = ((d && d.files) || []).map((f, idx) => ({ ...f, idx })).filter(f => f.url);
         mask.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(viewable, +el.dataset.view)));
     }
 
@@ -532,6 +603,7 @@
         const out = {
             meta: [...q.meta], open: q.open.splice(0), download: q.download.splice(0),
             reveal: reveal.filter(x => !x.startsWith('browse:')),
+            actions: q.actions.splice(0),
             browse: reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
             debug: debugQ.splice(0),
         };
@@ -560,6 +632,7 @@
         }
         renderCards(p.code);
     };
+    window.__qqFlashcardToast = msg => toast(String(msg || ''));
     window.__qqFlashcardDebugOn = () => { debugOn = true; schedule(); };
 
     new MutationObserver(records => {
