@@ -177,6 +177,23 @@
 .qq-fc-spin{width:22px;height:22px;margin:0 auto 12px;border-radius:50%;border:2px solid var(--qfc-brand-soft);
   border-top-color:var(--qfc-brand);animation:qq-fc-rot .8s linear infinite}
 @keyframes qq-fc-rot{to{transform:rotate(360deg)}}
+.qq-fc-card img,.qq-fc-mask img,.qq-fc-viewer img{-webkit-user-drag:none;user-select:none}
+[data-view]{cursor:zoom-in}
+.qq-fc-tile[data-view]:hover .qq-fc-cover img,.qq-fc-row[data-view]:hover .qq-fc-cover img{filter:brightness(1.08)}
+.qq-fc-viewer{position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.88);display:flex;
+  align-items:center;justify-content:center;animation:qq-fc-fade .12s ease-out;color:#fff}
+.qq-fc-viewer img{max-width:calc(100vw - 140px);max-height:calc(100vh - 110px);object-fit:contain;
+  border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.5)}
+.qq-fc-viewer .qq-fc-vbar{position:absolute;left:0;right:0;bottom:0;padding:14px 20px;text-align:center;
+  font-size:13px;color:rgba(255,255,255,.8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qq-fc-vbtn{position:absolute;top:50%;width:44px;height:44px;margin-top:-22px;border-radius:50%;cursor:pointer;
+  background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;color:#fff}
+.qq-fc-vbtn:hover{background:rgba(255,255,255,.24)}
+.qq-fc-vbtn.prev{left:24px}.qq-fc-vbtn.next{right:24px}
+.qq-fc-vbtn.close{top:20px;right:20px;margin:0;width:36px;height:36px}
+.qq-fc-vbtn[hidden]{display:none}
+.qq-fc-vload{position:absolute;width:28px;height:28px;border-radius:50%;border:2px solid rgba(255,255,255,.2);
+  border-top-color:#fff;animation:qq-fc-rot .8s linear infinite}
 @keyframes qq-fc-fade{from{opacity:0}}
 @keyframes qq-fc-pop{from{opacity:0;transform:scale(.97)}}
 `;
@@ -194,7 +211,7 @@
         });
     }
     const coverHtml = (url, name) =>
-        `<div class="qq-fc-cover"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="${esc(url)}" data-fallback="${esc(name || 'x.jpg')}"></div>`;
+        `<div class="qq-fc-cover"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false" alt="" src="${esc(url)}" data-fallback="${esc(name || 'x.jpg')}"></div>`;
 
     // ---------- 跟随 QQ 主题：直接抄消息气泡的计算样式 ----------
     // 气泡被隐藏（display:none）后 getComputedStyle 照样能取到颜色；主题切换时下次扫描会重新抄。
@@ -338,11 +355,69 @@
 
     // ---------- 弹窗 ----------
     function closeModal() {
+        closeViewer();
         if (!modal) return;
         modal.mask.remove();
         modal = null;
     }
-    document.addEventListener('keydown', e => { if (modal && e.key === 'Escape') { e.stopPropagation(); closeModal(); } }, true);
+    document.addEventListener('keydown', e => {
+        if (viewer) {
+            if (e.key === 'Escape') closeViewer();
+            else if (e.key === 'ArrowLeft') stepViewer(-1);
+            else if (e.key === 'ArrowRight') stepViewer(1);
+            else return;
+        } else if (modal && e.key === 'Escape') closeModal();
+        else return;
+        e.stopPropagation();
+        e.preventDefault();
+    }, true);
+    // 卡片和弹窗里的图片/元素不让拖：拖出去 QQ 会当成要发送的图片，弹出「以图片形式发送」
+    document.addEventListener('dragstart', e => {
+        if (e.target instanceof Element && e.target.closest('.qq-fc-card,.qq-fc-mask,.qq-fc-viewer')) e.preventDefault();
+    }, true);
+
+    // ---------- 大图预览 ----------
+    let viewer = null;   // {el, list, i}
+    const ARROW = d => `<svg viewBox="0 0 16 16" width="18" height="18"><path d="${d}" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    function openViewer(list, i) {
+        closeViewer();
+        const el = document.createElement('div');
+        el.className = 'qq-fc-viewer';
+        el.innerHTML = `<div class="qq-fc-vload"></div><img referrerpolicy="no-referrer" alt="" draggable="false">` +
+            `<div class="qq-fc-vbtn prev">${ARROW('M10 3 5 8l5 5')}</div><div class="qq-fc-vbtn next">${ARROW('M6 3l5 5-5 5')}</div>` +
+            `<div class="qq-fc-vbtn close">${X_ICON}</div><div class="qq-fc-vbar"></div>`;
+        el.addEventListener('mousedown', e => { if (e.target === el) closeViewer(); });
+        el.querySelector('.prev').addEventListener('click', () => stepViewer(-1));
+        el.querySelector('.next').addEventListener('click', () => stepViewer(1));
+        el.querySelector('.close').addEventListener('click', closeViewer);
+        const img = el.querySelector('img');
+        img.addEventListener('load', () => { el.querySelector('.qq-fc-vload').hidden = true; });
+        img.addEventListener('error', () => { el.querySelector('.qq-fc-vload').hidden = true; });
+        document.body.appendChild(el);
+        viewer = { el, list, i };
+        showViewer();
+    }
+    function showViewer() {
+        const { el, list, i } = viewer;
+        const f = list[i];
+        const img = el.querySelector('img');
+        el.querySelector('.qq-fc-vload').hidden = false;
+        img.src = f.url;
+        el.querySelector('.qq-fc-vbar').textContent = `${f.name}　${fmtSize(f.size)}　${i + 1} / ${list.length}`;
+        el.querySelector('.prev').hidden = i === 0;
+        el.querySelector('.next').hidden = i === list.length - 1;
+    }
+    function stepViewer(d) {
+        const j = viewer.i + d;
+        if (j < 0 || j >= viewer.list.length) return;
+        viewer.i = j;
+        showViewer();
+    }
+    function closeViewer() {
+        if (!viewer) return;
+        viewer.el.remove();
+        viewer = null;
+    }
 
     function openModal(code) {
         closeModal();
@@ -383,12 +458,14 @@
             const grid = files.length > 0 && files.filter(f => f.url).length * 2 >= files.length;
             const pic = f => f.url ? coverHtml(f.url, f.name) : `<div class="qq-fc-icon">${fileIcon(f.name)}</div>`;
             mask.classList.toggle('qq-fc-grid-mode', grid);
+            const viewable = files.filter(f => f.url);
+            const vattr = f => f.url ? ` data-view="${viewable.indexOf(f)}"` : '';
             body = !files.length ? '<div class="qq-fc-empty">没有文件</div>' : grid
                 ? '<div class="qq-fc-grid">' + files.map(f =>
-                    `<div class="qq-fc-tile" title="${esc(f.name)}"><div class="qq-fc-thumb">${pic(f)}</div>` +
+                    `<div class="qq-fc-tile" title="${esc(f.name)}"${vattr(f)}><div class="qq-fc-thumb">${pic(f)}</div>` +
                     `<div class="qq-fc-tname">${esc(f.name)}</div><div class="qq-fc-tsize">${fmtSize(f.size)}</div></div>`).join('') + '</div>'
                 : files.map(f =>
-                    `<div class="qq-fc-row" title="${esc(f.name)}">${pic(f)}` +
+                    `<div class="qq-fc-row" title="${esc(f.name)}"${vattr(f)}>${pic(f)}` +
                     `<div class="qq-fc-rname">${esc(f.name)}</div><div class="qq-fc-rsize">${fmtSize(f.size)}</div></div>`).join('');
             let status = `<span>保存到 ${esc(d.dir || '')}</span><span></span>`, bar = '', btns;
             const busy = p && p.phase === 'downloading';
@@ -414,6 +491,8 @@
             (foot ? `<div class="qq-fc-foot2">${foot}</div>` : '') + '</div>';
         wireImgs(mask);
         mask.querySelectorAll('[data-act]').forEach(el => el.addEventListener('click', () => act(el.dataset.act, code)));
+        const viewable = ((d && d.files) || []).filter(f => f.url);
+        mask.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(viewable, +el.dataset.view)));
     }
 
     // 进度更新只改文字和进度条，不重建列表（缩略图不闪）
