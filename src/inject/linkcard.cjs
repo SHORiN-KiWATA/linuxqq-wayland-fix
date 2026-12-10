@@ -302,11 +302,15 @@ function install() {
             }
             const req = msg.indexOf('[qq-linkcard-req]');
             if (req >= 0) {
-                const target = msg.slice(req + '[qq-linkcard-req]'.length).trim();
+                // 请求格式： [qq-linkcard-req] <token> <url>；token 用来精确回给对应的那张卡
+                const rest = msg.slice(req + '[qq-linkcard-req]'.length).trim();
+                const sp = rest.indexOf(' ');
+                const token = sp > 0 ? rest.slice(0, sp) : '';
+                const target = sp > 0 ? rest.slice(sp + 1).trim() : rest;
                 if (!/^https?:\/\//i.test(target) || target.length > 800) return;
                 meta(target).then(data => {
                     const script = 'window.__qqLinkCardDeliver&&window.__qqLinkCardDeliver(' +
-                        JSON.stringify(target) + ',' + JSON.stringify(data).replace(/</g, '\\u003c') + ');';
+                        JSON.stringify(token) + ',' + JSON.stringify(data).replace(/</g, '\\u003c') + ');';
                     if (!wc.isDestroyed()) wc.executeJavaScript(script).catch(() => {});
                 }).catch(error => console.log(TAG, '抓取失败 ' + target.slice(0, 80) + ' : ' + (error && error.message || error)));
             }
