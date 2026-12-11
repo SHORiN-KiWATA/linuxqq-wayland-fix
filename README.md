@@ -187,7 +187,6 @@ QQ 本体需另外安装（[官方下载](https://im.qq.com/linuxqq/)）。
   
   打包细节都在 `nix/package.nix`：NixOS 缺少的库搜索路径、EGL 平台、Vulkan ICD 路径等都在构建期补齐，不改动上游的任何文件。
   
-
 ## 使用方法
 
 安装后完全退出QQ（包括托盘），然后从应用菜单打开「**QQ（Wayland修复版）**」，一切应当开箱即用，如果有问题先自行排查，或者用 AI 进行排查，然后提交仓库 Issues。
@@ -231,6 +230,15 @@ linuxqq-wayland-fix uninstall   # 恢复原样
 [littlekan233/qq-wayland-screenshare](https://github.com/littlekan233/qq-wayland-screenshare) [xuwd1/wemeet-wayland-screenshare](https://github.com/xuwd1/wemeet-wayland-screenshare)：「截屏中转」思路的先行者。本项目采用了不同的方法，不包含它们的代码。
 
 [Linux Do](https://linux.do/) 中文 Linux 社区。
+
+## 关于 AI 
+
+AI 生成的提交必须标记使用的 AI 模型和 Harness，并且满足以下任意一个条件：
+
+- 由世界最前沿的 AI 编写。例如 2026 年 12 月这个时间点是 Opus、Fable、Sol、Astra、Neon。满足该条件时可提交任何内容。
+- 是针对某一真实发生的问题进行的排查。满足该条件时任何 AI 模型都可以提交 Issue，不允许提交 PR。
+
+不满足要求的 AI 提交将被直接关闭。
 
 ## 许可证
 
