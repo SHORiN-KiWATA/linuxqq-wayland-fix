@@ -83,6 +83,14 @@
 
   可以用 `QQ_FILE_THUMB_DISABLE=1` 关闭。
 
+- 链接预览卡片
+
+  Linux QQ 自带的链接预览靠腾讯服务器解析，大多数链接（bilibili、GitHub、YouTube……）都没有预览。
+
+  修复后像 Discord 一样，在带链接的消息下面显示预览卡片：站点名、标题、简介和封面图，视频封面带播放键，图片链接直接显示图片，点卡片用浏览器打开。
+  为了不让发链接的人拿到你的 IP，默认只有内置名单里的大站由本机抓取，其他网站交给腾讯的解析服务；
+  `QQ_LINKCARD_FETCH=all` 让所有网站都由本机抓取，`QQ_LINKCARD_FETCH=tencent` 只用腾讯的，`QQ_LINKCARD_DISABLE=1` 关闭。见 [docs/链接预览卡片.md](docs/链接预览卡片.md)。
+
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
 ## 注意事项和兼容性

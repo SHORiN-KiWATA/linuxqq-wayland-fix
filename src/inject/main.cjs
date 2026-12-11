@@ -27,4 +27,10 @@ try {
     console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./linkcard.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 链接预览卡片加载失败:', error && error.stack || error);
+}
+
 require(original);
