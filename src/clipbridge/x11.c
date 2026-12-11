@@ -19,6 +19,7 @@ Display *cb_xdpy;
 Window cb_xwin;
 Atom cb_A_CLIPBOARD, cb_A_TARGETS, cb_A_UTF8, cb_A_GNOME_FILES, cb_A_URI_LIST;
 static Atom A_PROP, A_WAKE;
+static Atom A_STRING, A_PLAIN_UTF8, A_PLAIN;   /* 取不到 UTF8_STRING 时依次退而求其次的文本格式 */
 static Window wake_win;   /* 叫醒 QQ 用的请求的应答落在这里，与正式请求分开 */
 
 /*
@@ -56,6 +57,9 @@ int cb_x11_open(void)
     cb_A_CLIPBOARD = XInternAtom(cb_xdpy, "CLIPBOARD", False);
     cb_A_TARGETS = XInternAtom(cb_xdpy, "TARGETS", False);
     cb_A_UTF8 = XInternAtom(cb_xdpy, "UTF8_STRING", False);
+    A_STRING = XInternAtom(cb_xdpy, "STRING", False);
+    A_PLAIN_UTF8 = XInternAtom(cb_xdpy, "text/plain;charset=utf-8", False);
+    A_PLAIN = XInternAtom(cb_xdpy, "text/plain", False);
     cb_A_GNOME_FILES = XInternAtom(cb_xdpy, "x-special/gnome-copied-files", False);
     cb_A_URI_LIST = XInternAtom(cb_xdpy, "text/uri-list", False);
     A_PROP = XInternAtom(cb_xdpy, "QQ_CLIPBRIDGE", False);
@@ -120,7 +124,7 @@ static int wait_notify(Window owner, Atom target, XEvent *ev)
  * QQ 不做 INCR 分块（它从不监听属性变化），数据总是一次写完；放不进一个属性时它回应了却没有数据。
  * QQ 没回应返回 CB_NO_ANSWER。
  */
-long cb_x11_fetch(Window owner, Atom target, unsigned char **out)
+static long fetch_one(Window owner, Atom target, unsigned char **out)
 {
     *out = NULL;
     XDeleteProperty(cb_xdpy, cb_xwin, A_PROP);
@@ -156,12 +160,38 @@ long cb_x11_fetch(Window owner, Atom target, unsigned char **out)
             XFree(data);
         return -1;
     }
+    if (target == cb_A_TARGETS && (format != 32 || type != XA_ATOM)) {
+        /* TARGETS 必须是 Atom 数组；格式不对就当 QQ 没给出这个格式，别把别的字节当 Atom 解 */
+        XFree(data);
+        return -1;
+    }
     long len = nitems * (format == 32 ? (long)sizeof(long) : format / 8);
     *out = malloc(len + 1);
     memcpy(*out, data, len);
     (*out)[len] = 0;
     XFree(data);
     return len;
+}
+
+/*
+ * 向 QQ 要 target 格式的数据。文本统一先要 UTF8_STRING（bridge.c 的 qq_data 对所有文本格式都这么要）；
+ * QQ 回应了却没有 UTF8_STRING 时，依次退而求其次试 STRING、text/plain*（含 charset 变体）。
+ * QQ 压根没回应（CB_NO_ANSWER）就不试了：它这次根本没醒，换个格式只会再等一遍超时。
+ */
+long cb_x11_fetch(Window owner, Atom target, unsigned char **out)
+{
+    long n = fetch_one(owner, target, out);
+    if (n >= 0 || n == CB_NO_ANSWER || target != cb_A_UTF8)
+        return n;
+    Atom tries[] = { A_STRING, A_PLAIN_UTF8, A_PLAIN };
+    for (size_t i = 0; i < sizeof(tries) / sizeof(*tries); ++i) {
+        if (!tries[i])
+            continue;
+        n = fetch_one(owner, tries[i], out);
+        if (n >= 0 || n == CB_NO_ANSWER)
+            return n;
+    }
+    return n;
 }
 
 /* QQ 粘贴自己复制的内容：照 X 服务器的做法，把请求转给 QQ 的复制窗口，由 QQ 自己回应。 */
@@ -189,6 +219,18 @@ static void notify(const struct cb_request *r, Atom property)
 /* 把数据写到 QQ 的窗口上再通知它。QQ 收不了 INCR，放不进一个属性的数据只能拒绝。 */
 void cb_x11_reply(const struct cb_request *r, Atom type, int format, const void *data, long nitems)
 {
+    if (!data && nitems > 0) {
+        /* 报了长度却没有数据：按「没有这个格式」拒绝，不能把 NULL 送进 XChangeProperty */
+        LOG("QQ paste: %ld items requested from NULL data, refused", nitems);
+        notify(r, None);
+        return;
+    }
+    if (r->target == cb_A_TARGETS && (format != 32 || type != XA_ATOM)) {
+        /* TARGETS 回复必须是 Atom 数组；格式不对就拒绝，别让对方把别的字节当 Atom 解 */
+        LOG("QQ paste: TARGETS reply with format %d type %lu, refused", format, (unsigned long)type);
+        notify(r, None);
+        return;
+    }
     long max = XExtendedMaxRequestSize(cb_xdpy);
     if (!max)
         max = XMaxRequestSize(cb_xdpy);

@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,7 +97,10 @@ static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int
 static void out_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r)
 {
     struct output *out = d;
-    (void)o; (void)f; (void)r;
+    (void)o; (void)r;
+    /* 只认合成器标为 current 的模式：preferred 等只是候选，切换分辨率时会误报 */
+    if (!(f & WL_OUTPUT_MODE_CURRENT))
+        return;
     out->mode_w = w;
     out->mode_h = h;
 }
@@ -166,6 +170,8 @@ static const struct wl_registry_listener registry_listener = { reg_global, reg_r
 struct frame {
     uint32_t format, w, h, stride, fail_reason;
     int have_buffer, buffer_done, ready, failed, y_invert;
+    /* 截图帧的尺寸快照：映射建立时记下，store_pixels / munmap 按它算 */
+    uint32_t snap_w, snap_h, snap_stride;
 };
 
 static int supported_format(uint32_t f)
@@ -225,11 +231,87 @@ static int dispatch_until(struct wl_display *dpy, int *flag, int *fail, int time
             wl_display_cancel_read(dpy);
             break;
         }
-        wl_display_flush(dpy);
+        int flush;
+        do {
+            flush = wl_display_flush(dpy);
+        } while (flush < 0 && errno == EINTR);
         clock_gettime(CLOCK_MONOTONIC, &t);
         int left = timeout_ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
         struct pollfd p = { wl_display_get_fd(dpy), POLLIN, 0 };
-        if (left <= 0 || poll(&p, 1, left) <= 0) {
+        /* 有数据待写且 wl_display_flush 遇 EAGAIN，须等输出可写：
+         * 先 poll POLLOUT 写完再等读事件（有界重试，避免无限循环） */
+        for (int tries = 0; flush < 0 && errno == EAGAIN && tries < 100; tries++) {
+            wl_display_cancel_read(dpy);
+            struct pollfd pw = { wl_display_get_fd(dpy), POLLOUT, 0 };
+            int pr = poll(&pw, 1, left > 0 ? left : 0);
+            if (pr < 0 && errno == EINTR) {
+                /* 信号打断：重新 prepare_read 后重试写 */
+                while (wl_display_prepare_read(dpy) != 0)
+                    if (wl_display_dispatch_pending(dpy) < 0)
+                        return -1;
+                if (*flag || *fail) {
+                    wl_display_cancel_read(dpy);
+                    break;
+                }
+                do {
+                    flush = wl_display_flush(dpy);
+                } while (flush < 0 && errno == EINTR);
+                continue;
+            }
+            if (pr < 0) {
+                wl_display_cancel_read(dpy);
+                return -1;
+            }
+            if (!(pw.revents & POLLOUT)) {
+                wl_display_cancel_read(dpy);
+                return -1;
+            }
+            while (wl_display_prepare_read(dpy) != 0)
+                if (wl_display_dispatch_pending(dpy) < 0)
+                    return -1;
+            if (*flag || *fail) {
+                wl_display_cancel_read(dpy);
+                break;
+            }
+            do {
+                flush = wl_display_flush(dpy);
+            } while (flush < 0 && errno == EINTR);
+        }
+        if (flush < 0 && errno == EAGAIN) {
+            wl_display_cancel_read(dpy);
+            return -1;
+        }
+        if (flush < 0 && errno) {
+            wl_display_cancel_read(dpy);
+            return -1;
+        }
+        if (*flag || *fail) {
+            wl_display_cancel_read(dpy);
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        left = timeout_ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+        p.events = POLLIN;
+        if (left <= 0) {
+            wl_display_cancel_read(dpy);
+            return -1;
+        }
+        int pr;
+        for (;;) {
+            pr = poll(&p, 1, left);
+            if (pr < 0 && errno == EINTR) {
+                /* 被信号打断不等于超时：按剩余时间重试（left<=0 时下轮才判超时） */
+                clock_gettime(CLOCK_MONOTONIC, &t);
+                left = timeout_ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+                if (left <= 0) {
+                    wl_display_cancel_read(dpy);
+                    return -1;
+                }
+                continue;
+            }
+            break;
+        }
+        if (pr <= 0) {
             wl_display_cancel_read(dpy);
             return -1;
         }
@@ -262,24 +344,46 @@ static uint8_t *shm_buffer(struct capture *c, uint32_t w, uint32_t h, uint32_t s
     return map;
 }
 
+/* 快照当前帧的尺寸：store_pixels / munmap 必须按映射时的尺寸算，
+ * 而不能读后来可能被刷新事件改写的 fr->w/h/stride。 */
+static void frame_snapshot(struct frame *fr)
+{
+    fr->snap_w = fr->w;
+    fr->snap_h = fr->h;
+    fr->snap_stride = fr->stride;
+}
+
 /* 把截到的 buffer 转成 0x00RRGGBB 存进 o->pix。 */
 static int store_pixels(struct output *o, const uint8_t *map, const struct frame *fr)
 {
-    if (!(o->pix = malloc((size_t)fr->w * fr->h * 4)))
+    if (!o || !map || !fr)
+        return -1;
+    /* 有快照就整组用快照尺寸（映射时的尺寸），不能快照与后来回调改过的
+     * w/h/stride 混搭；只有从未快照过的旧路径才整组回退到 w/h/stride */
+    int snapped = fr->snap_w || fr->snap_h || fr->snap_stride;
+    uint32_t w = snapped ? fr->snap_w : fr->w;
+    uint32_t h = snapped ? fr->snap_h : fr->h;
+    uint32_t stride = snapped ? fr->snap_stride : fr->stride;
+    /* stride 不够放一行像素时按它读会越界读到映射之外，直接失败 */
+    if (!w || !h || !stride || (uint64_t)stride < (uint64_t)w * 4)
+        return -1;
+    if ((uint64_t)w * h > (uint64_t)SIZE_MAX / 4)
+        return -1; /* 分配大小溢出会让 malloc 只分小块、随后越界写 */
+    if (!(o->pix = malloc((size_t)w * h * 4)))
         return -1;
     int swap = fr->format == WL_SHM_FORMAT_XBGR8888 || fr->format == WL_SHM_FORMAT_ABGR8888;
-    for (uint32_t y = 0; y < fr->h; y++) {
-        const uint32_t *src = (const uint32_t *)(map + (size_t)(fr->y_invert ? fr->h - 1 - y : y) * fr->stride);
-        uint32_t *dst = o->pix + (size_t)y * fr->w;
-        for (uint32_t x = 0; x < fr->w; x++) {
+    for (uint32_t y = 0; y < h; y++) {
+        const uint32_t *src = (const uint32_t *)(map + (size_t)(fr->y_invert ? h - 1 - y : y) * stride);
+        uint32_t *dst = o->pix + (size_t)y * w;
+        for (uint32_t x = 0; x < w; x++) {
             uint32_t p = src[x];
             if (swap)
                 p = (p & 0x0000ff00) | ((p & 0xff) << 16) | ((p >> 16) & 0xff);
             dst[x] = p & 0x00ffffff;
         }
     }
-    o->w = fr->w;
-    o->h = fr->h;
+    o->w = w;
+    o->h = h;
     return 0;
 }
 
@@ -358,6 +462,7 @@ static int capture_output_ext(struct capture *c, struct output *o)
     uint8_t *map = shm_buffer(c, fr.w, fr.h, fr.stride, fr.format, &buf);
     if (!map)
         goto out_session;
+    frame_snapshot(&fr); /* 映射建立后快照尺寸，后续回调改 w/h 也不影响下面的转换与 munmap */
     struct ext_image_copy_capture_frame_v1 *f = ext_image_copy_capture_session_v1_create_frame(s);
     ext_image_copy_capture_frame_v1_add_listener(f, &ext_frame_listener, &fr);
     ext_image_copy_capture_frame_v1_attach_buffer(f, buf);
@@ -370,7 +475,7 @@ static int capture_output_ext(struct capture *c, struct output *o)
         LOG("output %s: ext-image-copy-capture failed (reason %d)", o->name, fr.failed ? (int)fr.fail_reason : -1);
     ext_image_copy_capture_frame_v1_destroy(f);
     wl_buffer_destroy(buf);
-    munmap(map, (size_t)fr.stride * fr.h);
+    munmap(map, (size_t)fr.snap_stride * fr.snap_h);
 out_session:
     ext_image_copy_capture_session_v1_destroy(s);
     ext_image_capture_source_v1_destroy(src);
@@ -400,14 +505,14 @@ static int capture_output_wlr(struct capture *c, struct output *o)
     uint8_t *map = shm_buffer(c, fr.w, fr.h, fr.stride, fr.format, &buf);
     if (!map)
         goto out;
-
+    frame_snapshot(&fr); /* 映射建立后快照尺寸，后续回调改 w/h 也不影响下面的转换与 munmap */
     zwlr_screencopy_frame_v1_copy(f, buf);
     if (dispatch_until(c->dpy, &fr.ready, &fr.failed, 3000) == 0 && store_pixels(o, map, &fr) == 0)
         ret = 0;
     else
         LOG("output %s: wlr-screencopy failed", o->name);
     wl_buffer_destroy(buf);
-    munmap(map, (size_t)fr.stride * fr.h);
+    munmap(map, (size_t)fr.snap_stride * fr.snap_h);
 out:
     zwlr_screencopy_frame_v1_destroy(f);
     return ret;
@@ -554,6 +659,9 @@ static struct {
 
 static void blit(uint32_t *dst, int dw, int dh, int mx, int my, int mw, int mh, const struct output *o)
 {
+    /* mw/mh 为零会除零触发 SIGFPE，o->w/h 为零时源画面也没有意义，直接跳过 */
+    if (!dst || dw <= 0 || dh <= 0 || !o || !o->pix || mw <= 0 || mh <= 0 || o->w <= 0 || o->h <= 0)
+        return;
     for (int y = 0; y < mh; y++) {
         int ry = my + y;
         if (ry < 0 || ry >= dh)
@@ -598,6 +706,12 @@ static int niri_focused_output(char *name, size_t name_size)
 
     struct sockaddr_un addr = { 0 };
     addr.sun_family = AF_UNIX;
+    /* 路径超过 sun_path 放不下带 NUL 结尾的字符串：直接失败，不能截断后连到别的 socket。
+     * 一定要用 connect 前的 strlen 比对，connect 返回的错误根本看不出是被截断了 */
+    if (strlen(path) >= sizeof addr.sun_path) {
+        close(fd);
+        return 0;
+    }
     snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
         close(fd);
@@ -652,7 +766,9 @@ static int pick_monitor(Display *dpy, const char *want, char *name, size_t name_
     get_monitors_fn get = (get_monitors_fn)dlsym(xrandr, "XRRGetMonitors");
     free_monitors_fn freem = (free_monitors_fn)dlsym(xrandr, "XRRFreeMonitors");
     int n = 0, found = 0;
-    MonitorInfo *m = get ? get(dpy, root, True, &n) : NULL;
+    /* get 或 freem 任一解析不到都不能调用 get：拿到了数组却没法释放会泄漏，
+     * 两者齐了才取；取失败（含解析失败）统一走下面的释放与返回（m 为 NULL 时不释放） */
+    MonitorInfo *m = (get && freem) ? get(dpy, root, True, &n) : NULL;
     for (int i = 0; m && i < n; i++) {
         char *nm = XGetAtomName(dpy, m[i].name);
         if (!nm)
@@ -759,10 +875,29 @@ static void strip_env(const char *name)
     }
 }
 
-static int read_all(int fd, void *buf, size_t len)
+/* deadline 为空表示不限时；非空表示共用调用方的整体预算。 */
+static int read_all_until(int fd, void *buf, size_t len, const struct timespec *deadline, int timeout_ms)
 {
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     char *p = buf;
     while (len) {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        /* 有 deadline 时按它算剩余；没有才按本次调用自己的 t0/预算算 */
+        const struct timespec *base = deadline ? deadline : &t0;
+        int left = timeout_ms - (int)((t.tv_sec - base->tv_sec) * 1000 +
+                                       (t.tv_nsec - base->tv_nsec) / 1000000);
+        if (left <= 0)
+            return -1;
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        int pr = poll(&pfd, 1, left);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (pr == 0)
+            return -1; /* 超时 */
         ssize_t n = read(fd, p, len);
         if (n < 0) {
             if (errno == EINTR)
@@ -777,12 +912,42 @@ static int read_all(int fd, void *buf, size_t len)
     return 0;
 }
 
+/* 回收 helper 子进程：正常等它退出，超时就杀掉再回收（不能无限等）。
+ * deadline 非空时共用调用方的整体预算，快用完时直接杀，不再另等一轮。 */
+static void reap_helper(pid_t pid, int timeout_ms, const struct timespec *deadline)
+{
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const struct timespec *base = deadline ? deadline : &t0;
+    for (;;) {
+        int status;
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r != 0)
+            return; /* 已退出（或本无此子进程） */
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        int left = timeout_ms - (int)((t.tv_sec - base->tv_sec) * 1000 +
+                                       (t.tv_nsec - base->tv_nsec) / 1000000);
+        if (left <= 0) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            return;
+        }
+        struct timespec sl = { 0, 10 * 1000 * 1000 }; /* 10ms */
+        nanosleep(&sl, NULL);
+    }
+}
+
 /*
  * 调 helper 截整张工作区（mode = "kde" 走 KWin ScreenShot2，"portal" 走
  * org.freedesktop.portal.Screenshot）。成功返回 0x00RRGGBB 的缓冲，失败返回 NULL。
  */
 static uint32_t *helper_workspace_image(const char *mode, int *w, int *h)
 {
+    /* 一次 helper 调用的总预算只有一个：fork 前的起点串起头、像素、
+     * reap 三个阶段，任一阶段都不能另起 10 秒，合计仍是 10 秒 */
+    struct timespec started;
+    clock_gettime(CLOCK_MONOTONIC, &started);
     const char *helper = screenshot_helper_path();
     int fds[2];
     if (pipe(fds) != 0)
@@ -809,19 +974,30 @@ static uint32_t *helper_workspace_image(const char *mode, int *w, int *h)
     struct shot_header hdr;
     uint8_t *raw = NULL;
     uint32_t *pix = NULL;
-    if (read_all(fds[0], &hdr, sizeof hdr) != 0 || memcmp(hdr.magic, "QQKS", 4) != 0 ||
+    /* helper 总预算 10 秒（started 起算）：读数据超时就杀子进程（见 out 处 reap_helper） */
+    if (read_all_until(fds[0], &hdr, sizeof hdr, &started, 10000) != 0 || memcmp(hdr.magic, "QQKS", 4) != 0 ||
         !hdr.width || !hdr.height || !hdr.stride) {
         LOG("%s: screenshot helper failed (KDE 权限或 portal 不可用？)", mode);
         goto out;
     }
 
     size_t total = (size_t)hdr.stride * hdr.height;
+    /* stride 不够放一行像素时按它读会越界；total 溢出会让 malloc 只分小块 */
+    if ((uint64_t)hdr.stride < (uint64_t)hdr.width * 4 ||
+        (hdr.height && (uint64_t)total / hdr.height != (uint64_t)hdr.stride)) {
+        LOG("%s: bad image size from helper", mode);
+        goto out;
+    }
     raw = malloc(total);
-    if (!raw || read_all(fds[0], raw, total) != 0) {
+    if (!raw || read_all_until(fds[0], raw, total, &started, 10000) != 0) {
         LOG("%s: short image from helper", mode);
         goto out;
     }
 
+    if ((uint64_t)hdr.width * hdr.height > (uint64_t)SIZE_MAX / 4) {
+        LOG("%s: image too large from helper", mode);
+        goto out;
+    }
     pix = malloc((size_t)hdr.width * hdr.height * 4);
     if (!pix)
         goto out;
@@ -856,7 +1032,8 @@ static uint32_t *helper_workspace_image(const char *mode, int *w, int *h)
 out:
     free(raw);
     close(fds[0]);
-    waitpid(pid, NULL, 0);
+    /* 与 started 共用同 10 秒预算：超了就直接杀（kill + waitpid 在 reap_helper 里） */
+    reap_helper(pid, 10000, &started);
     return pix;
 }
 
@@ -999,7 +1176,7 @@ static uint32_t *root_image(Display *dpy, Window root, int *w, int *h)
     Window r;
     int rx, ry;
     unsigned rw, rh, bw, depth;
-    if (!XGetGeometry(dpy, root, &r, &rx, &ry, &rw, &rh, &bw, &depth))
+    if (!XGetGeometry(dpy, root, &r, &rx, &ry, &rw, &rh, &bw, &depth) || !rw || !rh)
         return NULL;
 
     uint32_t *pix = NULL;
@@ -1012,8 +1189,12 @@ static uint32_t *root_image(Display *dpy, Window root, int *w, int *h)
             get_monitors_fn get = xrandr ? (get_monitors_fn)dlsym(xrandr, "XRRGetMonitors") : NULL;
             free_monitors_fn freem = xrandr ? (free_monitors_fn)dlsym(xrandr, "XRRFreeMonitors") : NULL;
             int n = 0, placed = 0;
-            MonitorInfo *m = get ? get(dpy, root, True, &n) : NULL;
-            for (int i = 0; i < n; i++) {
+            /* get 或 freem 任一解析不到都不能调用 get：拿到了数组却没法释放会泄漏；
+             * 解析失败（m 为 NULL）时跳过循环、按无匹配显示器处理，下面的释放
+             * 同样带 m 守卫不会对空指针调用 freem */
+            MonitorInfo *m = (get && freem) ? get(dpy, root, True, &n) : NULL;
+            /* m 可能为空（XRRGetMonitors 失败）：不能解引用，循环须带 m 守卫 */
+            for (int i = 0; m && i < n; i++) {
                 char *name = XGetAtomName(dpy, m[i].name);
                 for (struct output *o = c.outputs; o && name; o = o->next)
                     if (o->pix && !strcmp(o->name, name)) {
@@ -1086,7 +1267,12 @@ static int fill_from_wayland(Display *dpy, Window root, XImage *img, int x, int 
 
     int mx = 0, my = 0;
     if (getenv("WAYLAND_DISPLAY") && img->format == ZPixmap && img->bits_per_pixel == 32) {
-        if (target_monitor(dpy, name, sizeof name, &mx, &my, &mw, &mh)) {
+        /* 单屏路径只在请求正好落在 (0,0) 时才成立：monitor_image 按请求尺寸
+         * 缩放出的图原点是目标显示器的左上角，与根窗口原点不一致。
+         * 请求不在 (0,0) 时说明 QQ 在按整个根窗口取图，走下面的全屏路径，
+         * 不能把单屏图平移 mx/my 硬套过去（会错位甚至截到邻屏内容）。 */
+        if (x == 0 && y == 0 &&
+            target_monitor(dpy, name, sizeof name, &mx, &my, &mw, &mh)) {
             /* 单屏模式：QQ 看到的屏幕就是目标显示器（优先 niri 聚焦输出） */
             pix = monitor_image(dpy, name, mx, my, mw, mh, img->width, img->height);
             rw = img->width;
@@ -1127,7 +1313,7 @@ static int is_root(Display *dpy, Drawable d)
     return 0;
 }
 
-/* 截取期间临时接管 X 错误（默认处理会直接退出进程）。QQ 只在主线程截图。 */
+/* 截取期间临时接管 X 错误（默认处理会直接退出进程）。调用方须已持锁。 */
 static int x_failed;
 static int trap(Display *dpy, XErrorEvent *e)
 {

@@ -26,6 +26,7 @@
 #include "clipbridge.h"
 
 #define READ_TIMEOUT_MS 3000     /* QQ 粘贴时，从 Wayland 读数据最多等这么久，到时回「没有」 */
+#define DRAIN_TIMEOUT_MS 3000    /* 提前放弃后把残余数据读到 EOF 最多等这么久，见 reader() */
 #define WRITE_TIMEOUT_MS 30000   /* 别的程序粘贴 QQ 的内容却迟迟不读，到时放弃 */
 
 /*
@@ -90,6 +91,8 @@ static void *reader(void *arg)
     struct timespec end = deadline(READ_TIMEOUT_MS);
     int complete = 0;
     for (;;) {
+        if (!buf)
+            break;   /* 分配失败：按没读到数据收尾（complete 保持 0），不拿 NULL 当缓冲往里读 */
         int left = ms_left(&end);
         struct pollfd p = { fd, POLLIN, 0 };
         int pr = left > 0 ? poll(&p, 1, left) : 0;
@@ -122,15 +125,33 @@ static void *reader(void *arg)
     pthread_mutex_unlock(&done_mu);
     cb_wake();
 
-    /* 提前放弃时读到 EOF 再关：否则数据源下一次 write() 会吃到 EPIPE（见 main.c 的 SIGPIPE 说明） */
+    /* 提前放弃时读到 EOF 再关：否则数据源下一次 write() 会吃到 EPIPE（见 main.c 的 SIGPIPE 说明）。
+     * 这个收尾必须有上限：写端迟迟不写完（甚至挂住）时，这里原来会一直阻塞读、线程和 fd
+     * 永远收不回来，读端攒着不关、写端又被堵住，越攒越多。给残余数据一个总的 deadline：
+     * 到时就关 fd 放弃——SIGPIPE 已全局忽略，写端只会收到 EPIPE，由它自己清理。 */
     if (!complete) {
+        int flags = fcntl(fd, F_GETFL, 0);
+        struct timespec drain_end = deadline(DRAIN_TIMEOUT_MS);
         char tmp[65536];
-        for (;;) {
+        /* 设不上 O_NONBLOCK 就不收尾读了，下面直接 close(fd)：总比卡死一个线程强。 */
+        while (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
+            if (ms_left(&drain_end) <= 0)
+                break;
             ssize_t r = read(fd, tmp, sizeof(tmp));
+            if (r > 0)
+                continue;
             if (r < 0 && errno == EINTR)
                 continue;
-            if (r <= 0)
-                break;
+            if (r < 0 && errno == EAGAIN) {
+                int left = ms_left(&drain_end);
+                if (left <= 0)
+                    break;
+                struct pollfd p = { fd, POLLIN, 0 };
+                if (poll(&p, 1, left) <= 0)
+                    break;
+                continue;
+            }
+            break;   /* EOF 或读出错：写端已关或管道已坏，直接收尾 */
         }
     }
     close(fd);
@@ -207,15 +228,20 @@ static int cache_find(const char *target)
     return -1;
 }
 
-/* 一种格式的数据：先查缓存，没有再向 QQ 要。返回 malloc 的副本。 */
+/* 一种格式的数据：先查缓存，没有再向 QQ 要。返回 malloc 的副本；分配失败返回 -1（按没有数据处理）。 */
 static long qq_data(const char *target, unsigned char **out)
 {
+    *out = NULL;
     int c = cache_find(target);
     if (c < 0 && (cb_write_only || source_owner == None))
         return -1;
     if (c < 0)
         return cb_x11_fetch(source_owner, cb_x11_atom(target), out);
+    if (!cache[c].data)
+        return -1;
     *out = malloc(cache[c].len + 1);
+    if (!*out)
+        return -1;   /* 分配失败按没有数据处理，别 memcpy 到 NULL 上 */
     memcpy(*out, cache[c].data, cache[c].len + 1);
     return cache[c].len;
 }
@@ -242,12 +268,18 @@ static void cache_fill(Window owner, const struct cb_mimes *targets, struct cb_m
             cb_mimes_add(missing, t);
             continue;
         }
-        if (total + n > CACHE_LIMIT) {
+        if (total + n > CACHE_LIMIT || !data) {
+            free(data);
+            continue;
+        }
+        char *name = strdup(t);
+        if (!name) {
+            /* 名字没存住就别把这份数据挂进缓存：cache_find 会拿 NULL 做 strcmp。跳过这一个格式，其余照常。 */
             free(data);
             continue;
         }
         total += n;
-        cache[n_cache].target = strdup(t);
+        cache[n_cache].target = name;
         cache[n_cache].data = data;
         cache[n_cache].len = n;
         ++n_cache;
@@ -643,8 +675,18 @@ static void ext_accept(void)
 {
     for (;;) {
         int c = accept4(ext_fd, NULL, NULL, SOCK_CLOEXEC);
-        if (c < 0)
+        if (c < 0) {
+            /* 只有「没有新连接」（EAGAIN/EWOULDBLOCK，监听 socket 本就是非阻塞的）可以马上返回。
+             * 其它错误（EMFILE、ENFILE、ECONNABORTED、EINTR…）若直接回 poll 主循环，poll 会立刻
+             * 再次报告这个 fd 可读，于是忙转一圈不停打日志、还会把 CPU 转满。记录一次，退避一下
+             * 再由 poll 的下一次可读唤醒；真正持续性的错误也要让主循环有机会先处理别的事件。 */
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            LOG("accept on the clipboard socket failed (%s), backing off", strerror(errno));
+            struct timespec ts = { .tv_sec = 0, .tv_nsec = 100 * 1000 * 1000 };
+            nanosleep(&ts, NULL);
             return;
+        }
         struct ext_job *j = calloc(1, sizeof(*j));
         j->fd = c;
         if (spawn(ext_reader, j) < 0) {
@@ -725,6 +767,25 @@ static void ext_finish(void)
 
 /* ---------------- 主循环 ---------------- */
 
+/*
+ * worker 退出（Wayland 连接断开、或回退到 X11）时的收尾。
+ * 顺序不能反：先 cb_go_x11() 关 native（新来的 XConvertSelection 改走真实 X11、不再入队），
+ * 再排空（drain）队列里已收到的粘贴请求——一个一个回绝（SelectionNotify 无属性），
+ * 否则已入队的请求没人回应，QQ 在主线程上等 SelectionNotify 就会一直卡住。
+ * push_request 在锁里看 native，与这里的「关 native → 排空」配合，能保证已入队的
+ * 请求必被排空看到、尚未入队的必被拒在门外（去走真实 X11），没有半路漏掉的。
+ * 只在 cb_xdpy 还在时才回绝：cb_x11_refuse 要用这条连接发 SelectionNotify。
+ */
+static void worker_exit(void)
+{
+    cb_go_x11();
+    struct cb_request req;
+    while (cb_pop_request(&req)) {
+        if (cb_xdpy)
+            cb_x11_refuse(&req);
+    }
+}
+
 void *cb_worker(void *arg)
 {
     (void)arg;
@@ -737,12 +798,15 @@ void *cb_worker(void *arg)
         xfd = cb_x11_open();
         if (xfd < 0) {
             LOG("cannot connect to X11 (DISPLAY=%s)", getenv("DISPLAY"));
+            worker_exit();
             return NULL;
         }
     }
     int wfd = cb_wl_open();
-    if (wfd < 0)
+    if (wfd < 0) {
+        worker_exit();
         return NULL;
+    }
     if (cb_write_only) {
         LOG("write-only (KDE, pid %d, %s): QQ's own clipboard is left to KWin", (int)getpid(), cb_wl_protocol());
     } else {
@@ -755,8 +819,22 @@ void *cb_worker(void *arg)
 
     uint32_t seen = cb_copy_generation();
     for (;;) {
-        while (wl_display_prepare_read(cb_wdpy) != 0)
-            wl_display_dispatch_pending(cb_wdpy);
+        /* 读事件前先排队里积压的事件。连接已坏（cb_wdpy 为 NULL、或 dispatch/read 出错）时
+         * prepare_read 会一直返回非 0，这里的 while 就变成空转：poll 永远等不到、worker
+         * 再也出不来。任何致命错误都立刻回退 X11——先关拦截、排空队列里的粘贴请求再退出。 */
+        while (wl_display_prepare_read(cb_wdpy) != 0) {
+            if (!cb_wdpy) {
+                LOG("Wayland connection lost while preparing to read; QQ falls back to the X11 clipboard");
+                worker_exit();
+                return NULL;
+            }
+            if (wl_display_dispatch_pending(cb_wdpy) < 0 || wl_display_get_error(cb_wdpy) != 0) {
+                LOG("Wayland connection lost (error %d) while preparing to read; QQ falls back to the X11 clipboard",
+                    wl_display_get_error(cb_wdpy));
+                worker_exit();
+                return NULL;
+            }
+        }
         wl_display_flush(cb_wdpy);
 
         struct pollfd p[4] = {
@@ -772,7 +850,7 @@ void *cb_worker(void *arg)
             wl_display_cancel_read(cb_wdpy);
         if (wl_display_dispatch_pending(cb_wdpy) < 0 || (p[0].revents & (POLLERR | POLLHUP))) {
             LOG("Wayland connection lost; QQ falls back to the X11 clipboard");
-            cb_go_x11();
+            worker_exit();
             return NULL;
         }
         if (p[1].revents & POLLIN) {

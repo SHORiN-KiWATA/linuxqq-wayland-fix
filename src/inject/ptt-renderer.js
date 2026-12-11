@@ -17,13 +17,53 @@
     let ended = false;
     audio.addEventListener('ended', () => { ended = true; });
 
+    // load 代次：每次 load 递增。被新 load 取代的旧 load 立刻 reject 并清掉它的超时，
+    // 迟到的 onloadedmetadata/onerror/超时回调也一律忽略，不会动到当前这次加载的 <audio>
+    let loadGen = 0;
+    let loadTimer = null;
+    let loadReject = null;
+
     function load(url) {
+        const gen = ++loadGen;
+        if (loadTimer !== null) {
+            clearTimeout(loadTimer);
+            loadTimer = null;
+        }
+        if (loadReject) {
+            const rejectPrev = loadReject;
+            loadReject = null;
+            audio.onloadedmetadata = audio.onerror = null;
+            rejectPrev(new Error('加载已被新的语音替代'));
+        }
         return new Promise((resolve, reject) => {
             ended = false;
-            const done = () => { clearTimeout(timer); audio.onloadedmetadata = audio.onerror = null; };
-            const timer = setTimeout(() => { done(); reject(new Error('加载语音超时')); }, 15000);
-            audio.onloadedmetadata = () => { done(); resolve(Math.round(audio.duration * 1000)); };
-            audio.onerror = () => { done(); reject(new Error(`无法加载语音: ${audio.error && audio.error.message}`)); };
+            loadReject = reject;
+            const done = () => {
+                if (gen !== loadGen) return;
+                clearTimeout(loadTimer);
+                loadTimer = null;
+                if (loadReject === reject) loadReject = null;
+                audio.onloadedmetadata = audio.onerror = null;
+            };
+            loadTimer = setTimeout(() => {
+                if (gen !== loadGen) return;
+                done();
+                // 超时后停掉加载，别让 <audio> 在后台继续缓冲这条语音
+                audio.pause();
+                audio.removeAttribute('src');
+                audio.load();
+                reject(new Error('加载语音超时'));
+            }, 15000);
+            audio.onloadedmetadata = () => {
+                if (gen !== loadGen) return;
+                done();
+                resolve(Math.round(audio.duration * 1000));
+            };
+            audio.onerror = () => {
+                if (gen !== loadGen) return;
+                done();
+                reject(new Error(`无法加载语音: ${audio.error && audio.error.message}`));
+            };
             audio.src = url;
             audio.load();
         });
@@ -32,6 +72,8 @@
     const commands = {
         load,
         play: () => { ended = false; return audio.play().then(() => 0); },
+        // 主进程播放失败时置位：之后轮询的 state 会报 ended，气泡据此复位
+        setEnded: () => { ended = true; return 0; },
         pause: () => { audio.pause(); return 0; },
         stop: () => { audio.pause(); audio.currentTime = 0; ended = false; return 0; },
         seek: ms => { audio.currentTime = Math.max(0, ms) / 1000; ended = false; return 0; },

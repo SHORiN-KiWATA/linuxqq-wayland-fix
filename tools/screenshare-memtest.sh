@@ -10,6 +10,10 @@ set -u
 
 DURATION=${1:-180}
 INTERVAL=${2:-2}
+case $DURATION$INTERVAL in
+    *[!0-9]*|'') echo "用法: $0 [时长秒数=180] [采样间隔秒数=2]（须为非负整数）" >&2; exit 2 ;;
+esac
+[ "$DURATION" -gt 0 ] || { echo "用法: $0 [时长秒数=180] [采样间隔秒数=2]（时长须大于 0）" >&2; exit 2; }
 WARMUP=10          # 每段共享开头这么多秒不计入增速（首帧建纹理、编码器初始化）
 PASS_RATE=2        # MiB/s，低于此视为稳定
 FAIL_RATE=20       # MiB/s，高于此视为仍在泄漏（修复前是 25～1400 MiB/s）
@@ -76,6 +80,9 @@ drm_usage() {
 cgroup_shmem_kib() {
     local cg
     cg=$(awk -F: '$1 == "0" { print $3 }' "/proc/$1/cgroup" 2>/dev/null)
+    # 读不到进程的 cgroup 时 cg 为空，拼出来的是根 cgroup 的 memory.stat，
+    # 那是整机数，不能拿来冒充这个进程的——查不到就输出空，由调用方按 0 处理并让明细露馅
+    [ -n "$cg" ] || return 0
     awk '$1 == "shmem" { printf "%.0f", $2 / 1024 }' "/sys/fs/cgroup$cg/memory.stat" 2>/dev/null
 }
 

@@ -109,21 +109,24 @@ $(CMD): $(CMD).in
 	chmod +x $@
 
 install: all
-	install -Dm755 $(SS_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SS_LIB)
-	install -Dm755 $(CB_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(CB_LIB)
-	install -Dm755 $(SH_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SH_LIB)
-	install -Dm755 $(BF_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(BF_LIB)
-	install -Dm755 $(INJ_LIB)        $(DESTDIR)$(LIBEXECDIR)/$(INJ_LIB)
-	install -Dm755 $(PTT_DECODE)     $(DESTDIR)$(LIBEXECDIR)/$(PTT_DECODE)
+	install -Dm755 $(SS_LIB)         "$(DESTDIR)$(LIBEXECDIR)/$(SS_LIB)"
+	install -Dm755 $(CB_LIB)         "$(DESTDIR)$(LIBEXECDIR)/$(CB_LIB)"
+	install -Dm755 $(SH_LIB)         "$(DESTDIR)$(LIBEXECDIR)/$(SH_LIB)"
+	install -Dm755 $(BF_LIB)         "$(DESTDIR)$(LIBEXECDIR)/$(BF_LIB)"
+	install -Dm755 $(INJ_LIB)        "$(DESTDIR)$(LIBEXECDIR)/$(INJ_LIB)"
+	install -Dm755 $(PTT_DECODE)     "$(DESTDIR)$(LIBEXECDIR)/$(PTT_DECODE)"
 	for f in src/inject/*; do install -Dm644 "$$f" "$(DESTDIR)$(LIBEXECDIR)/inject/$${f##*/}"; done
-	install -Dm755 $(SHOT_HELPER)     $(DESTDIR)$(LIBEXECDIR)/$(SHOT_HELPER)
-	install -Dm755 src/xdg-open      $(DESTDIR)$(LIBEXECDIR)/bin/xdg-open
-	install -Dm644 $(SHOT_HELPER_DESKTOP) $(DESTDIR)$(DATADIR)/applications/$(SHOT_HELPER_DESKTOP)
-	install -Dm755 $(CMD)            $(DESTDIR)$(BINDIR)/$(CMD)
-	install -Dm644 $(CMD).desktop    $(DESTDIR)$(DATADIR)/applications/$(CMD).desktop
-	install -Dm644 README.md         $(DESTDIR)$(DOCDIR)/README.md
+	for d in skins/*/; do install -Dm644 "$$d/skin.json" "$(DESTDIR)$(LIBEXECDIR)/skins/$${d#skins/}skin.json"; \
+		for f in "$$d"*.png "$$d"*.webp "$$d"*.jpg "$$d"*.jpeg "$$d"*.gif; do [ -f "$$f" ] && install -Dm644 "$$f" "$(DESTDIR)$(LIBEXECDIR)/skins/$${f#skins/}"; done; done; true
+	install -Dm644 skins/community.json "$(DESTDIR)$(LIBEXECDIR)/skins/community.json"
+	install -Dm755 $(SHOT_HELPER)     "$(DESTDIR)$(LIBEXECDIR)/$(SHOT_HELPER)"
+	install -Dm755 src/xdg-open      "$(DESTDIR)$(LIBEXECDIR)/bin/xdg-open"
+	install -Dm644 $(SHOT_HELPER_DESKTOP) "$(DESTDIR)$(DATADIR)/applications/$(SHOT_HELPER_DESKTOP)"
+	install -Dm755 $(CMD)            "$(DESTDIR)$(BINDIR)/$(CMD)"
+	install -Dm644 $(CMD).desktop    "$(DESTDIR)$(DATADIR)/applications/$(CMD).desktop"
+	install -Dm644 README.md         "$(DESTDIR)$(DOCDIR)/README.md"
 	for f in docs/*.md; do install -Dm644 "$$f" "$(DESTDIR)$(DOCDIR)/$$f"; done
-	install -Dm644 LICENSE           $(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE
+	install -Dm644 LICENSE           "$(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE"
 
 clean:
 	rm -rf build src/*.o $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)

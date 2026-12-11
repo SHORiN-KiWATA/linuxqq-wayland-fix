@@ -7,9 +7,12 @@
 
 void cb_mimes_add(struct cb_mimes *m, const char *mime)
 {
-    if (cb_mimes_has(m, mime) || m->n >= MAX_MIMES)
+    if (!m || !mime || cb_mimes_has(m, mime) || m->n >= MAX_MIMES)
         return;
-    m->v[m->n++] = strdup(mime);
+    char *s = strdup(mime);
+    if (!s)
+        return;   /* 分配失败就当没这个格式：宁可少报一个格式，也不能把 NULL 混进列表 */
+    m->v[m->n++] = s;
 }
 
 void cb_mimes_clear(struct cb_mimes *m)
@@ -21,7 +24,9 @@ void cb_mimes_clear(struct cb_mimes *m)
 
 int cb_mimes_has(const struct cb_mimes *m, const char *mime)
 {
-    for (int i = 0; m && i < m->n; ++i)
+    if (!m || !mime)
+        return 0;
+    for (int i = 0; i < m->n; ++i)
         if (!strcmp(m->v[i], mime))
             return 1;
     return 0;
@@ -123,10 +128,18 @@ const char *cb_mime_for_target(const struct cb_mimes *offer, const char *target,
 {
     *to_gnome = 0;
     if (cb_is_text_name(target)) {
-        static const char *const pref[] = { "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT" };
-        for (size_t i = 0; i < sizeof(pref) / sizeof(*pref); ++i)
-            if (cb_mimes_has(offer, pref[i]))
-                return pref[i];
+        /* 取数顺序：UTF8_STRING 优先，原样没有再用 STRING，最后才用 text/plain*（含 charset 变体）。
+         * 不先拿 text/plain;charset=utf-8 是因为有些来源只在那一个格式下给了别名数据，
+         * 而 UTF8_STRING/STRING 才是 QQ 这边要的 X11 文本格式本身。 */
+        if (cb_mimes_has(offer, "UTF8_STRING"))
+            return "UTF8_STRING";
+        if (cb_mimes_has(offer, "STRING"))
+            return "STRING";
+        for (int i = 0; i < offer->n; ++i)
+            if (!strncmp(offer->v[i], "text/plain", 10))
+                return offer->v[i];
+        if (cb_mimes_has(offer, "TEXT"))
+            return "TEXT";
         return NULL;
     }
     if (!strcmp(target, "x-special/gnome-copied-files") && !cb_mimes_has(offer, target) &&
@@ -142,21 +155,30 @@ const char *cb_mime_for_target(const struct cb_mimes *offer, const char *target,
 
 /* ---- 文件列表 ---- */
 
-static void append(char **buf, size_t *len, size_t *cap, const char *s, size_t n)
+/* 返回 0 成功、-1 分配失败（调用方应放弃这份数据、按「没有数据」处理，不要拿半截结果用） */
+static int append(char **buf, size_t *len, size_t *cap, const char *s, size_t n)
 {
     if (*len + n + 1 > *cap) {
         while (*len + n + 1 > *cap)
             *cap = *cap ? *cap * 2 : 256;
-        *buf = realloc(*buf, *cap);
+        char *nb = realloc(*buf, *cap);
+        if (!nb)
+            return -1;
+        *buf = nb;
     }
     memcpy(*buf + *len, s, n);
     *len += n;
     (*buf)[*len] = 0;
+    return 0;
 }
 
-/* 「每行一个路径或 URI」→ URI 列表（行分隔符为 sep）。QQ 给的常是裸路径；跳过 copy/cut 行。 */
+/* 「每行一个路径或 URI」→ URI 列表（行分隔符为 sep）。QQ 给的常是裸路径；跳过 copy/cut 行。
+ * 分配失败返回 NULL 且 *outlen=0，调用方按「没有数据」处理。 */
 char *cb_paths_to_uris(const unsigned char *in, long n, const char *sep, long *outlen)
 {
+    *outlen = 0;
+    if (!in || n <= 0 || !sep)
+        return NULL;
     char *out = NULL;
     size_t len = 0, cap = 0;
     const char *p = (const char *)in, *end = p + n;
@@ -170,46 +192,62 @@ char *cb_paths_to_uris(const unsigned char *in, long n, const char *sep, long *o
         size_t l = q - p;
         if (l && !(l == 4 && !memcmp(p, "copy", 4)) && !(l == 3 && !memcmp(p, "cut", 3))) {
             if (*p == '/') {
-                append(&out, &len, &cap, "file://", 7);
+                if (append(&out, &len, &cap, "file://", 7) < 0)
+                    goto fail;
                 for (const char *c = p; c < q; ++c) {
                     unsigned char ch = *c;
                     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
                         strchr("/-_.~!$&'()*+,;=:@", ch)) {
-                        append(&out, &len, &cap, c, 1);
+                        if (append(&out, &len, &cap, c, 1) < 0)
+                            goto fail;
                     } else {
                         char hex[4];
                         snprintf(hex, sizeof(hex), "%%%02X", ch);
-                        append(&out, &len, &cap, hex, 3);
+                        if (append(&out, &len, &cap, hex, 3) < 0)
+                            goto fail;
                     }
                 }
             } else {
-                append(&out, &len, &cap, p, l);
+                if (append(&out, &len, &cap, p, l) < 0)
+                    goto fail;
             }
-            append(&out, &len, &cap, sep, strlen(sep));
+            if (append(&out, &len, &cap, sep, strlen(sep)) < 0)
+                goto fail;
         }
         p = e + 1;
     }
     *outlen = len;
     return out;
+fail:
+    free(out);   /* 分配失败：整份都不要了，宁可让对方拿到「没有数据」也不能发半截 URI 列表 */
+    return NULL;
 }
 
-/* text/uri-list（CRLF 分隔，# 开头是注释）→ x-special/gnome-copied-files（"copy" + 每行一个 URI） */
+/* text/uri-list（CRLF 分隔，# 开头是注释）→ x-special/gnome-copied-files（"copy" + 每行一个 URI）
+ * 分配失败返回 NULL 且 *outlen=0，调用方按「没有数据」处理。 */
 char *cb_uris_to_gnome(const unsigned char *in, long n, long *outlen)
 {
+    *outlen = 0;
+    if (!in || n < 0)
+        return NULL;
     char *out = NULL;
     size_t len = 0, cap = 0;
-    append(&out, &len, &cap, "copy", 4);
+    if (append(&out, &len, &cap, "copy", 4) < 0)
+        return NULL;
     const char *p = (const char *)in, *end = p + n;
     while (p < end) {
         const char *e = p;
         while (e < end && *e != '\r' && *e != '\n')
             ++e;
         if (e > p && *p != '#') {
-            append(&out, &len, &cap, "\n", 1);
-            append(&out, &len, &cap, p, e - p);
+            if (append(&out, &len, &cap, "\n", 1) < 0 || append(&out, &len, &cap, p, e - p) < 0)
+                goto fail;
         }
         p = e + 1;
     }
     *outlen = len;
     return out;
+fail:
+    free(out);
+    return NULL;
 }

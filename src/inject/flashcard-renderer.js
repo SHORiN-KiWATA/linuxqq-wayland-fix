@@ -397,8 +397,20 @@
     function schedule() {
         if (scheduled) return;
         scheduled = true;
-        setTimeout(() => requestAnimationFrame(() => { scheduled = false; try { scan(); } catch (e) { console.warn('[qq-flashcard]', e); } }), 120);
+        // 后台窗口里 requestAnimationFrame 不触发，只等 rAF 会让 scheduled 永远卡在 true，
+        // 之后所有 schedule() 都被挡掉；120ms 后再等 300ms 的 setTimeout 兜底，谁先到谁扫（重复执行被 ran 挡住）
+        let ran = false;
+        const run = () => {
+            if (ran) return;
+            ran = true;
+            scheduled = false;
+            try { scan(); } catch (e) { console.warn('[qq-flashcard]', e); }
+        };
+        setTimeout(() => requestAnimationFrame(run), 120);
+        setTimeout(run, 420);
     }
+    // 从后台切回前台时补扫一次：后台期间的 DOM 变动扫不到，卡片要等下一次变动才出来
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
 
     // ---------- 弹窗 ----------
     function closeModal() {
@@ -414,7 +426,7 @@
             else if (e.key === 'ArrowLeft') stepViewer(-1);
             else if (e.key === 'ArrowRight') stepViewer(1);
             else return;
-        } else if (sendDlg && e.key === 'Escape') closeSendDlg();
+        } else if (sendDlg && e.key === 'Escape') { if (!sendDlg.busy) closeSendDlg(); }   // 发送中别关：X 和遮罩点击一样被 busy 挡住，Escape 同理，不然发送确认已发出去、界面却没了
         else if (modal && e.key === 'Escape') closeModal();
         else return;
         e.stopPropagation();
@@ -652,7 +664,10 @@
         if (what === 'reveal') return q.reveal.push(code);
         if (what === 'browse') return q.reveal.push('browse:' + code);
         if (what === 'download') {
-            progress.set(code, { code, phase: 'downloading', received: 0, total: 0, speed: 0 });
+            const cur = progress.get(code);
+            // 已经在下载又点了一次（进度推送晚到时按钮还没置灰）：保留现有进度，
+            // 主进程看到这个 code 还在 activeDl 里，会把最新进度补推回来
+            if (!cur || cur.phase !== 'downloading') progress.set(code, { code, phase: 'downloading', received: 0, total: 0, speed: 0 });
             q.download.push(code);
             renderModal();
             renderCards(code);
@@ -756,7 +771,7 @@
         s.mask.querySelector('[data-f="name"]').addEventListener('input', e => { s.name = e.target.value; });
         s.mask.querySelector('[data-f="ann"]').addEventListener('input', e => { s.ann = e.target.value; });
         s.mask.querySelectorAll('[data-days]').forEach(b => b.addEventListener('click', () => { s.days = +b.dataset.days; s.error = ''; renderSendDlg(); }));
-        s.mask.querySelectorAll('[data-s="cancel"]').forEach(b => b.addEventListener('click', () => closeSendDlg()));
+        s.mask.querySelectorAll('[data-s="cancel"]').forEach(b => b.addEventListener('click', () => { if (!s.busy) closeSendDlg(); }));   // busy 时 X/取消都关不掉（遮罩点击已有同样的挡法）
         s.mask.querySelector('[data-s="send"]').addEventListener('click', () => {
             s.busy = true;
             s.error = '';
@@ -791,21 +806,35 @@
     }
 
     // ---------- 与主进程的接口 ----------
+    // 只看快照、不动队列：主进程把这一批都派发完才调 __qqFlashcardPollAck 删这一批，
+    // 派发中途失败就整批留到下一轮重试，不丢单；期间新进队列的不在快照里，Ack 也删不到它们
+    let peeked = null;   // 上次 Poll 快照里各队列的原元素（同引用），Ack 时按引用只删这些
     window.__qqFlashcardPoll = () => {
-        const reveal = q.reveal.splice(0);
-        const out = {
-            meta: [...q.meta], open: q.open.splice(0), download: q.download.splice(0),
-            reveal: reveal.filter(x => !x.startsWith('browse:')),
-            actions: q.actions.splice(0),
-            send: q.send.splice(0),
-            sendConfirm: q.sendConfirm.splice(0),
-            sendCancel: q.sendCancel.splice(0),
-            annEdit: q.annEdit.splice(0),
-            browse: reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
-            debug: debugQ.splice(0),
+        peeked = {
+            meta: [...q.meta], open: [...q.open], download: [...q.download], reveal: [...q.reveal],
+            actions: [...q.actions], send: [...q.send], sendConfirm: [...q.sendConfirm],
+            sendCancel: [...q.sendCancel], annEdit: [...q.annEdit], debug: [...debugQ],
         };
-        q.meta.clear();
-        return out;
+        return {
+            meta: peeked.meta, open: peeked.open, download: peeked.download,
+            reveal: peeked.reveal.filter(x => !x.startsWith('browse:')),
+            actions: peeked.actions, send: peeked.send,
+            sendConfirm: peeked.sendConfirm, sendCancel: peeked.sendCancel, annEdit: peeked.annEdit,
+            browse: peeked.reveal.filter(x => x.startsWith('browse:')).map(x => x.slice(7)),
+            debug: peeked.debug,
+        };
+    };
+    window.__qqFlashcardPollAck = () => {
+        if (!peeked) return;
+        const drop = (arr, items) => {
+            for (const it of items) { const i = arr.indexOf(it); if (i >= 0) arr.splice(i, 1); }
+        };
+        for (const code of peeked.meta) q.meta.delete(code);
+        drop(q.open, peeked.open); drop(q.download, peeked.download); drop(q.reveal, peeked.reveal);
+        drop(q.actions, peeked.actions); drop(q.send, peeked.send);
+        drop(q.sendConfirm, peeked.sendConfirm); drop(q.sendCancel, peeked.sendCancel);
+        drop(q.annEdit, peeked.annEdit); drop(debugQ, peeked.debug);
+        peeked = null;
     };
     window.__qqFlashcardEnrich = meta => {
         if (!meta || !meta.code) return;
@@ -861,7 +890,9 @@
                 try { scan(); } catch (e) { console.warn('[qq-flashcard]', e); }
                 return;
             }
-            any = any || r.addedNodes.length > 0 || r.type === 'characterData';
+            // removedNodes 也要排进去：Vue 复用/删掉消息节点时 removal 本身不带 addedNodes，
+            // 只看 addedNodes 会漏掉这一轮清理，旧卡片还留在已复用的节点上（scan 里有核对逻辑）
+            any = any || r.addedNodes.length > 0 || r.removedNodes.length > 0 || r.type === 'characterData';
         }
         if (any) schedule();
     }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });

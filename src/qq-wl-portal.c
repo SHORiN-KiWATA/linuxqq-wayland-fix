@@ -418,6 +418,10 @@ static struct pw_core *wrap_connect_fd(struct pw_context *context, int fd,
                                        struct pw_properties *props,
                                        size_t user_data_size)
 {
+    /* 真函数没解析出来时只好原样失败，让 QQ 走它自己的失败路径。 */
+    if (!real_connect_fd)
+        return NULL;
+
     /* fd 其实是 QQ 传来的 X11 显示器编号的低 32 位，不能交给 PipeWire（会被关掉）。 */
     LOG("v" QQWL_VERSION ": broadcast-core asked to connect fd=%d, opening portal",
         (long)getpid(), fd);
@@ -466,6 +470,10 @@ static int wrap_stream_connect(struct pw_stream *stream, int direction,
                                const struct spa_pod **params,
                                uint32_t n_params)
 {
+    /* 真函数没解析出来时无路可走，返回 ENOSYS 让 QQ 走失败路径。 */
+    if (!real_stream_connect)
+        return -ENOSYS;
+
     pthread_mutex_lock(&state_lock);
     uint32_t node = active_node;
     pthread_mutex_unlock(&state_lock);
@@ -478,9 +486,12 @@ static int wrap_stream_connect(struct pw_stream *stream, int direction,
                                  n_params);
 }
 
+static void clear_stream_captures(void);
+
 static int wrap_core_disconnect(struct pw_core *core)
 {
     char *session = NULL;
+    int result;
 
     pthread_mutex_lock(&state_lock);
     if (core && core == active_core) {
@@ -491,7 +502,12 @@ static int wrap_core_disconnect(struct pw_core *core)
     }
     pthread_mutex_unlock(&state_lock);
 
-    int result = real_core_disconnect(core);
+    /* 真函数没解析出来时只关 portal 会话，这边返回 ENOSYS。 */
+    result = real_core_disconnect ? real_core_disconnect(core) : -ENOSYS;
+
+    /* core 断开后 QQ 的 MonitorCapture 可能先于 stream 销毁；清掉保存的裸指针，
+     * 避免后续 wrap_dequeue 把已释放对象当 capture 写坏。 */
+    clear_stream_captures();
 
     if (session) {
         if (bus())
@@ -528,12 +544,22 @@ static stream_destroy_fn real_stream_destroy;
 struct stream_info {
     struct stream_info *next;
     struct pw_stream *stream;
+    /*
+     * 引用计数，只在 streams_lock 下增减：链表本身持有一份，find_stream 借出时
+     * 再加一份，调用方用完 stream_put 归还。归零时才释放 packed 和结构体，
+     * 避免 find_stream 解锁后返回裸指针、另一边 wrap_stream_destroy 已经 free 的 UAF
+     * （issue #83）。
+     */
+    int refs;
     struct spa_hook hook;
     uint32_t width, height;
     uint8_t *packed;
     size_t packed_size;
-    struct pw_buffer *patched;
-    void *orig_data;
+    /* 被 patch 的 buffer 与它原来的 data 指针。允许多帧同时在手（dequeue 多次再
+     * queue），所以按 buffer 分别记录，不能只存一个槽位。读写都在 streams_lock 下。 */
+    struct pw_buffer *patch_buf[16];
+    void *patch_orig[16];
+    int n_patches;
     int32_t logged_stride;
     /* QQ 的 MonitorCapture 对象（pw_stream_add_listener 传进来的 data），用于第 7 节。 */
     void *capture;
@@ -542,19 +568,90 @@ struct stream_info {
     /* 只给 DMA-BUF 的合成器（niri 26.04）用：走 QQ 已有的单平面 EGL 导入路径。 */
     void *dmabuf_capture;
     int dmabuf_linear, dmabuf_ready, dmabuf_buffer_logged, dmabuf_invalidate;
+    /* 连续被拒的 DMA-BUF 帧数，攒够就关掉 LINEAR 改走普通路径。 */
+    int dmabuf_rejected;
 };
 
 static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream_info *streams;
 
+/*
+ * 找到对应的 stream_info 并借出一份引用（refs++），没找到返回 NULL。
+ * 在调用方 stream_put 之前，返回的指针即使碰上别的线程 wrap_stream_destroy 也有效。
+ */
 static struct stream_info *find_stream(struct pw_stream *stream)
 {
     pthread_mutex_lock(&streams_lock);
     struct stream_info *s = streams;
     while (s && s->stream != stream)
         s = s->next;
+    if (s)
+        s->refs++;
     pthread_mutex_unlock(&streams_lock);
     return s;
+}
+
+/* 归还一份引用（链表持有的或 find_stream 借出的），归零后真正释放。 */
+static void stream_put(struct stream_info *s)
+{
+    int zero;
+
+    if (!s)
+        return;
+    pthread_mutex_lock(&streams_lock);
+    zero = --s->refs == 0;
+    pthread_mutex_unlock(&streams_lock);
+    if (zero) {
+        free(s->packed);
+        free(s);
+    }
+}
+
+/* 记录被 patch 的 buffer 原指针；同一个 buffer 重复 patch 时只更新原指针。 */
+static void patch_record(struct stream_info *s, struct pw_buffer *b, void *orig)
+{
+    pthread_mutex_lock(&streams_lock);
+    for (int i = 0; i < s->n_patches; i++) {
+        if (s->patch_buf[i] == b) {
+            s->patch_orig[i] = orig;
+            pthread_mutex_unlock(&streams_lock);
+            return;
+        }
+    }
+    if (s->n_patches < 16) {
+        s->patch_buf[s->n_patches] = b;
+        s->patch_orig[s->n_patches] = orig;
+        s->n_patches++;
+    }
+    pthread_mutex_unlock(&streams_lock);
+}
+
+/* 取回并移除某 buffer 的原指针；没记录返回 NULL。 */
+static void *patch_take(struct stream_info *s, struct pw_buffer *b)
+{
+    void *orig = NULL;
+    pthread_mutex_lock(&streams_lock);
+    for (int i = 0; i < s->n_patches; i++) {
+        if (s->patch_buf[i] == b) {
+            orig = s->patch_orig[i];
+            s->patch_buf[i] = s->patch_buf[--s->n_patches];
+            s->patch_orig[i] = s->patch_orig[s->n_patches];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&streams_lock);
+    return orig;
+}
+
+/* core 断开时清掉所有 stream 保存的 MonitorCapture 裸指针。 */
+static void clear_stream_captures(void)
+{
+    pthread_mutex_lock(&streams_lock);
+    for (struct stream_info *s = streams; s; s = s->next) {
+        s->capture = NULL;
+        s->dmabuf_capture = NULL;
+    }
+    pthread_mutex_unlock(&streams_lock);
 }
 
 static void on_param_changed(void *data, uint32_t id, const struct spa_pod *param)
@@ -608,20 +705,38 @@ static void *linear_dmabuf_capture(const struct pw_stream_events *events, void *
 static int wrap_add_listener(struct pw_stream *stream, struct spa_hook *hook,
                              const struct pw_stream_events *events, void *data)
 {
-    int r = real_add_listener(stream, hook, events, data);
+    struct stream_info *found;
+    int r;
 
-    if (!find_stream(stream)) {
+    if (!real_add_listener)
+        return -ENOSYS;
+    r = real_add_listener(stream, hook, events, data);
+
+    found = find_stream(stream);
+    if (found) {
+        /* 已经有记录，只归还借出的引用。 */
+        stream_put(found);
+    } else {
         struct stream_info *s = calloc(1, sizeof(*s));
         if (s) {
             s->stream = stream;
+            s->refs = 1; /* 链表自己持有的那一份 */
             s->capture = frame_reuse_capture(events, data);
             s->dmabuf_capture = linear_dmabuf_capture(events, data);
             /* 在 QQ 自己的监听器之后注册，param_changed 时两者都会收到。 */
             real_add_listener(stream, &s->hook, &stride_events, s);
             pthread_mutex_lock(&streams_lock);
-            s->next = streams;
-            streams = s;
-            pthread_mutex_unlock(&streams_lock);
+            struct stream_info *dup = streams;
+            while (dup && dup->stream != stream) dup = dup->next;
+            if (dup) {
+                /* 另一个线程在 find_stream 之后先插入了；丢弃自己这份，避免两条记录。 */
+                pthread_mutex_unlock(&streams_lock);
+                stream_put(s);
+            } else {
+                s->next = streams;
+                streams = s;
+                pthread_mutex_unlock(&streams_lock);
+            }
         }
     }
     return r;
@@ -630,6 +745,10 @@ static int wrap_add_listener(struct pw_stream *stream, struct spa_hook *hook,
 static void wrap_stream_destroy(struct pw_stream *stream)
 {
     struct stream_info *s = NULL;
+
+    /* 真函数没解析出来就什么都不能做，链表也不能动。 */
+    if (!real_stream_destroy)
+        return;
 
     pthread_mutex_lock(&streams_lock);
     for (struct stream_info **p = &streams; *p; p = &(*p)->next) {
@@ -643,10 +762,8 @@ static void wrap_stream_destroy(struct pw_stream *stream)
 
     /* pw_stream_destroy 会清掉流上所有监听器，包括我们的 hook。 */
     real_stream_destroy(stream);
-    if (s) {
-        free(s->packed);
-        free(s);
-    }
+    /* 归还链表持有的引用；还有人在用就等它 stream_put 后再释放。 */
+    stream_put(s);
 }
 
 /* ---------- 7. 共享时每帧重建上传纹理与 PBO ---------- */
@@ -706,6 +823,17 @@ static int capture_code_known(const void *process)
 
     if (!process || !from_broadcast_core(process))
         return 0;
+    /* 只验证「指针落在 broadcast-core 里」不够：偏移可能落到相邻函数。
+     * 有符号大小时要求它覆盖最高的偏移 0x2af。 */
+    {
+        Dl_info info;
+        void *extra = NULL;
+        if (dladdr1(process, &info, &extra, RTLD_DL_SYMENT) && extra) {
+            const ElfW(Sym) *sym = (const ElfW(Sym) *)extra;
+            if (sym->st_size > 0 && sym->st_size < 0x2b0)
+                return 0;
+        }
+    }
     for (size_t i = 0; i < sizeof(sig) / sizeof(sig[0]); ++i)
         if (memcmp((const uint8_t *)process + sig[i].off, sig[i].code, sig[i].len))
             return 0;
@@ -842,6 +970,10 @@ static struct spa_pod *linear_dmabuf_format(const struct spa_pod *param)
     if (!values || !spa_pod_is_id(values) ||
         (choice != SPA_CHOICE_None && choice != SPA_CHOICE_Enum))
         return NULL;
+    /* Choice 的 n_values 只受 pod 自身体积约束；按 body 长度夹紧，防止越界读。 */
+    size_t body = SPA_POD_BODY_SIZE(values);
+    if ((size_t)count * sizeof(uint32_t) > body)
+        count = (uint32_t)(body / sizeof(uint32_t));
     const uint32_t *ids = SPA_POD_BODY_CONST(values);
     int bgrx = 0;
     for (uint32_t i = 0; i < count; ++i)
@@ -867,7 +999,12 @@ static struct spa_pod *linear_dmabuf_format(const struct spa_pod *param)
     spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
     spa_pod_builder_long(&b, 0 /* DRM_FORMAT_MOD_LINEAR */);
     struct spa_pod *result = spa_pod_builder_pop(&b, &frame);
-    if (!result) free(storage);
+    /* ENOSPC 时 builder 会把 offset 推过分配长度但照样返回非 NULL pod，
+     * 直接交给 PipeWire 会越界读；按实际写入长度再校验一次。 */
+    if (!result || b.state.offset > size) {
+        free(storage);
+        return NULL;
+    }
     return result;
 }
 
@@ -913,8 +1050,13 @@ static int connect_linear_dmabuf(struct pw_stream *stream, int direction,
         (long)getpid(), first ? "before" : "after", n_params);
     int result = real_stream_connect(stream, direction, target_id, flags, offers, n);
     for (uint32_t i = 0; i < added; ++i) free(owned[i]);
+    /* 不再用 s 了，归还借出的引用（可能正好有人要销毁这条流）。 */
+    stream_put(s);
     return result;
 original:
+    stream_put(s);
+    if (!real_stream_connect)
+        return -ENOSYS;
     return real_stream_connect(stream, direction, target_id, flags, params, n_params);
 }
 
@@ -952,8 +1094,12 @@ static void keep_frame_buffers(struct stream_info *s, struct pw_stream *stream)
 
 static struct pw_buffer *wrap_dequeue(struct pw_stream *stream)
 {
-    struct pw_buffer *b = real_dequeue(stream);
+    struct pw_buffer *b;
     struct stream_info *s;
+
+    if (!real_dequeue)
+        return NULL;
+    b = real_dequeue(stream);
 
     /*
      * 第 7 节必须赶在 OnStreamProcess 的尺寸判断之前，而它就是通过
@@ -967,14 +1113,35 @@ static struct pw_buffer *wrap_dequeue(struct pw_stream *stream)
         if (d && d->type == SPA_DATA_DmaBuf) {
             if (buffer->n_datas != 1 || !s->dmabuf_ready || d->fd < 0 || d->fd > INT_MAX ||
                 !d->chunk || d->chunk->stride < 0 ||
-                (uint64_t)d->chunk->stride < (uint64_t)s->width * 4) {
+                (uint64_t)d->chunk->stride < (uint64_t)s->width * 4 ||
+                (uint64_t)d->chunk->offset +
+                    (uint64_t)d->chunk->stride * s->height > d->maxsize) {
                 if (s->dmabuf_buffer_logged != -1)
-                    LOG("DMA-BUF frame rejected: planes=%u ready=%d; check fd/stride/chunk",
+                    LOG("DMA-BUF frame rejected: planes=%u ready=%d; check fd/stride/chunk/size",
                         (long)getpid(), buffer->n_datas, s->dmabuf_ready);
                 s->dmabuf_buffer_logged = -1;
+                /*
+                 * 一直被拒说明这条路在本机走不通，还回去也只是重复丢帧。
+                 * 连续 30 帧后关掉 LINEAR DMA-BUF：后面的帧不再在这里拦截，
+                 * 改走普通路径，交给 QQ 自己处理。
+                 */
+                if (++s->dmabuf_rejected >= 30) {
+                    s->dmabuf_linear = 0;
+                    s->dmabuf_ready = 0;
+                    LOG("DMA-BUF frame rejected %d times in a row; "
+                        "linear DMA-BUF off, falling back to normal path",
+                        (long)getpid(), s->dmabuf_rejected);
+                    s->dmabuf_rejected = 0;
+                }
+                /* 队列包装还没装时没法把帧还回去，就照原样交给 QQ。 */
+                if (!real_queue)
+                    goto out;
                 real_queue(stream, b);
-                return NULL;
+                b = NULL; /* 帧已还回去 */
+                goto out;
             }
+            /* 这一帧通过了，连续被拒的计数清零。 */
+            s->dmabuf_rejected = 0;
             if (s->dmabuf_invalidate) {
                 /* 格式/尺寸重协商时，即使 fd 号码相同也要重新导入。 */
                 *(int32_t *)((char *)s->dmabuf_capture + 0x1f4) = -1;
@@ -990,26 +1157,32 @@ static struct pw_buffer *wrap_dequeue(struct pw_stream *stream)
         keep_frame_buffers(s, stream);
 
     if (!b || !b->buffer || b->buffer->n_datas < 1 || !enabled())
-        return b;
+        goto out;
     if (!s || !s->width || !s->height)
-        return b;
+        goto out;
 
     struct spa_data *d = &b->buffer->datas[0];
     if (d->type == SPA_DATA_DmaBuf || !d->data || !d->chunk)
-        return b;
+        goto out;
 
     size_t row = (size_t)s->width * 4;
     size_t stride = d->chunk->stride > 0 ? (size_t)d->chunk->stride : row;
     size_t offset = d->chunk->offset;
     if ((stride == row && offset == 0) || stride < row || offset >= d->maxsize)
-        return b;
+        goto out;
 
     /* QQ 会从 data 读 width*height*4 字节，所以缓冲区至少这么大。 */
     size_t need = row * s->height;
     if (s->packed_size < need) {
+        /* 还有 buffer 的 datas[0].data 指向 s->packed 时不能 realloc，否则旧指针悬空。 */
+        pthread_mutex_lock(&streams_lock);
+        int busy = s->n_patches > 0;
+        pthread_mutex_unlock(&streams_lock);
+        if (busy)
+            goto out;
         uint8_t *p = realloc(s->packed, need);
         if (!p)
-            return b;
+            goto out;
         s->packed = p;
         s->packed_size = need;
     }
@@ -1031,20 +1204,27 @@ static struct pw_buffer *wrap_dequeue(struct pw_stream *stream)
             s->width, s->height, stride, row, offset);
     }
 
-    s->orig_data = d->data;
-    s->patched = b;
+    patch_record(s, b, d->data);
     d->data = s->packed;
+out:
+    /* 所有分支都在这里归还借出的引用。 */
+    stream_put(s);
     return b;
 }
 
 static int wrap_queue(struct pw_stream *stream, struct pw_buffer *b)
 {
-    struct stream_info *s = find_stream(stream);
+    struct stream_info *s;
 
-    if (s && b && s->patched == b) {
-        b->buffer->datas[0].data = s->orig_data;
-        s->patched = NULL;
+    if (!real_queue)
+        return -ENOSYS;
+    s = find_stream(stream);
+    if (s && b && b->buffer && b->buffer->n_datas) {
+        void *orig = patch_take(s, b);
+        if (orig)
+            b->buffer->datas[0].data = orig;
     }
+    stream_put(s);
     return real_queue(stream, b);
 }
 
@@ -1093,6 +1273,13 @@ static void *intercept(void *handle, const char *name)
     }
     if (!strcmp(name, "pw_stream_dequeue_buffer")) {
         real_dequeue = (dequeue_fn)real;
+        /*
+         * 取帧包装里被拒的 DMA-BUF 帧要直接用 real_queue 还回去，所以必须等
+         * pw_stream_queue_buffer 也解析出来之后才装它（issue #83），没等到
+         * 就先返回原始函数：QQ 拿不到包装只是少了行跨度修正而已。
+         */
+        if (!real_queue)
+            return real;
         return (void *)wrap_dequeue;
     }
     if (!strcmp(name, "pw_stream_queue_buffer")) {

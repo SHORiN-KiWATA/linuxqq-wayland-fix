@@ -21,16 +21,19 @@ if [ -n "${QQ_WAYLAND_FIX_ORIG:-}" ]; then
     unset QQ_WAYLAND_FIX_ORIG
 fi
 
-# 不管环境从哪来，都把自己从 PATH 里去掉，免得找回到自己
+# 不管环境从哪来，都把自己从 PATH 里去掉，免得找回到自己。用参数展开逐项切分：
+# 直接 for d in $PATH 会做 glob 展开（路径含 * ? [ 时被当成通配符展开）、
+# 还会丢掉空项（空项在 PATH 里表示当前目录，要原样保留）。
 new_path=
-old_ifs=$IFS
-IFS=:
-for d in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do
+rest=${PATH:-/usr/local/bin:/usr/bin:/bin}:
+while [ -n "$rest" ]; do
+    d=${rest%%:*}
+    rest=${rest#*:}
+    [ "$d" = "$self_dir" ] && continue
+    [ -n "$d" ] || { new_path=${new_path:+$new_path:}; continue; }
     [ "$d" -ef "$self_dir" ] && continue
     new_path=${new_path:+$new_path:}$d
 done
-IFS=$old_ifs
-PATH=$new_path
-export PATH
+export PATH=$new_path
 
 exec xdg-open "$@"

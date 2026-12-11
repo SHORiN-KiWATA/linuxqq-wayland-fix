@@ -340,15 +340,15 @@ static void queue_title(int conn, uint32_t toplevel, const char *title)
 /* 补一条 attach(NULL)+commit，把已经映射出来的窗口撤下去。 */
 static void queue_unmap(int conn, uint32_t surface)
 {
-    uint8_t msg[32];
+    uint8_t msg[28];
     put_u32(msg, surface);
     put_u32(msg + 4, (uint32_t)((20u << 16) | 1u)); /* wl_surface.attach */
     put_u32(msg + 8, 0);
     put_u32(msg + 12, 0);
     put_u32(msg + 16, 0);
     put_u32(msg + 20, surface);
-    put_u32(msg + 24, (uint32_t)((12u << 16) | 6u)); /* wl_surface.commit */
-    queue_message(conn, msg, sizeof msg);
+    put_u32(msg + 24, (uint32_t)((8u << 16) | 6u)); /* wl_surface.commit 无参数，须是 8 字节 */
+    queue_message(conn, msg, 28);
 }
 
 /*
@@ -952,11 +952,13 @@ static size_t message_end_at(const uint8_t *buf, size_t len, size_t start, size_
 {
     size_t off = start;
     while (off + 8 <= len) {
+        if (off == sent)
+            return sent; /* 恰好落在消息边界：余量为 0，不能多跳一条消息 */
         uint32_t word = get_u32(buf + off + 4);
         size_t size = word >> 16;
         if (size < 8 || (size & 3) || size > len - off)
             break;
-        if (off + size > sent)
+        if (off + size >= sent)
             return off + size;
         off += size;
     }
@@ -1031,6 +1033,8 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
     uint8_t *tmp = NULL;
     uint8_t *buf = NULL;
     size_t parse_start = 0;
+    size_t skip_before = 0; /* 调用开始时的 wl_skip 快照，发送后按它重算余量 */
+    int have_skip_before = 0;
 
     if (conn >= 0 && msg && msg->msg_iovlen >= 1 && iov && iov[0].iov_base) {
         total = iov[0].iov_len;
@@ -1050,15 +1054,16 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 
     if (buf && total >= 8) {
         pthread_mutex_lock(&lock);
-        if (wl_skip[conn] >= total) {
-            wl_skip[conn] -= total;
-        } else {
-            if (wl_skip[conn] > 0) {
-                parse_start = wl_skip[conn];
-                wl_skip[conn] = 0;
-            }
+        /* 先快照调用前的未解析余量：下面会清掉 wl_skip，发送后要靠它重算，
+         * 否则第二次部分发送会把余量冲掉、跟丢消息边界。 */
+        skip_before = wl_skip[conn];
+        have_skip_before = 1;
+        /* 余量没吃完（skip_before >= total）时整块都是那条消息的尾巴，不解析；
+         * 余量统一在发送后按实际发出数重算，这里不再预先递减。 */
+        parse_start = skip_before < total ? skip_before : total;
+        wl_skip[conn] = 0;
+        if (parse_start < total)
             rewrite_chunk(conn, buf + parse_start, total - parse_start);
-        }
         player_timeout_check(now_sec());
         pthread_mutex_unlock(&lock);
     }
@@ -1074,15 +1079,31 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
     /* 整块发送成功且落在消息边界上时，才把待注入消息写进去。 */
     if (conn >= 0 && buf && rc > 0 && (size_t)rc == total) {
         pthread_mutex_lock(&lock);
-        if (wl_skip[conn] == 0)
+        /* 整块都在余量内时发出后仍未对齐：按调用前快照扣掉已发数后仍非 0，不注入。 */
+        if (have_skip_before && skip_before > total)
+            wl_skip[conn] = skip_before - total;
+        /* flush_injection 自己会加 lock，这里必须先解锁再调用，否则 sender 线程
+         * 对非递归 mutex 二次加锁，会卡死在 futex 上。 */
+        int need_flush = (wl_skip[conn] == 0);
+        pthread_mutex_unlock(&lock);
+        if (need_flush)
             flush_injection(conn);
+    }
+
+    /* 发送失败/未发出时恢复调用前的余量，下次重试还要跳过它。 */
+    if (buf && have_skip_before && rc <= 0) {
+        pthread_mutex_lock(&lock);
+        wl_skip[conn] = skip_before;
         pthread_mutex_unlock(&lock);
     }
 
     /* 部分发送把一条消息切成两半时，下次跳过它的余量，保持边界对齐。 */
     if (buf && rc > 0 && (size_t)rc < total) {
         size_t skip;
-        if ((size_t)rc < parse_start)
+        if (have_skip_before && (size_t)rc <= skip_before)
+            /* 还没发完余量那条消息：用调用前余量减已发数，不要另算、会丢掉没吃完的部分。 */
+            skip = skip_before - (size_t)rc;
+        else if ((size_t)rc < parse_start)
             skip = parse_start - (size_t)rc;
         else
             skip = message_end_at(buf, total, parse_start, (size_t)rc) - (size_t)rc;
