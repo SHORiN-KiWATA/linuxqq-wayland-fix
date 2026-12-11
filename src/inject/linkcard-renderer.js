@@ -54,7 +54,8 @@
         for (const a of bubble.querySelectorAll('.text-element .text-link')) {
             if (a.closest('.reply-element')) continue;
             let u = (a.textContent || '').trim();
-            if (/^www\./i.test(u)) u = 'https://' + u;
+            // QQ 也把不带协议的「github.com/xxx」「www.bilibili.com」识别成链接，补上 https://
+            if (/^([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)(:\d+)?([/?#]\S*)?$/i.test(u)) u = 'https://' + u;
             if (!/^https?:\/\/[^\s]+$/i.test(u) || /^https?:\/\/qfile\.qq\.com\/q\//i.test(u)) continue;
             try { u = new URL(u).href; } catch { continue; }
             if (!out.includes(u)) out.push(u);
