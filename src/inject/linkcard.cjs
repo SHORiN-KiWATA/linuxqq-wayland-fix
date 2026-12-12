@@ -5,7 +5,8 @@
 // 用 shell.openExternal 交给系统默认浏览器。
 //
 // 数据从哪来，按顺序试：
-//   1. 站点专用接口：YouTube 的 oEmbed（网页太大，og 标签在 500KB 之后）。
+//   1. 站点专用接口：YouTube 的 oEmbed（网页太大，og 标签在 500KB 之后）；GitHub 发布页用 GitHub API
+//      （网页的 og 标签只有仓库简介）。
 //   2. 本机抓网页的 og / twitter 标签。只对允许的站点做，见下面 QQ_LINKCARD_FETCH。
 //   3. 腾讯的链接解析服务（cgi.connect.qq.com/qqconnectopen/get_urlinfoForQQV2，wrapper.node 里有这个地址，
 //      不需要登录）：腾讯服务器替你抓，对方网站看不到你的 IP，和 Discord 由服务器抓是一回事。
@@ -249,7 +250,7 @@ function netSession() {
 
 // GET，手动跟重定向（每跳都过 allowed），读到 stop(已读文本) 为真或上限为止。
 // 返回 {url: 最终地址, status, type: content-type, body: Buffer}
-function get(url, { limit = MAX_HTML, stop = null, check = true, checked = false } = {}) {
+function get(url, { limit = MAX_HTML, stop = null, check = true, checked = false, headers = {} } = {}) {
     return new Promise((resolve, reject) => {
         let hops = 0, done = false, req = null, base = undefined;   // base：上一跳地址，相对重定向按它解析
         const finish = (err, v) => {
@@ -270,6 +271,7 @@ function get(url, { limit = MAX_HTML, stop = null, check = true, checked = false
             const mine = fn => (...a) => { if (r === req) fn(...a); };   // 重定向后旧请求的事件不再理会
             r.setHeader('Accept', 'text/html,application/xhtml+xml,application/json;q=0.9,image/*;q=0.8,*/*;q=0.5');
             r.setHeader('Accept-Language', 'zh-CN,zh;q=0.9,en;q=0.8');
+            for (const [k, v] of Object.entries(headers)) r.setHeader(k, v);
             r.on('redirect', mine((_status, _method, next) => {
                 req = null;
                 try { r.abort(); } catch {}
@@ -422,6 +424,64 @@ async function fromYoutube(u) {
     };
 }
 
+// Markdown 转成纯文本（保留换行，卡片里按行显示）
+function plainMarkdown(md, n) {
+    const s = String(md || '').replace(/\r/g, '')
+        .replace(/```[\s\S]*?```/g, '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/^#{1,6}\s*/gm, '')
+        .replace(/^\s*[-*+]\s+/gm, '• ')
+        .replace(/\*\*|__|`/g, '')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/ *\n[\n ]*/g, '\n')
+        .trim();
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+// GitHub 发布页（/releases、/releases/latest、/releases/tag/<tag>）：网页的 og 标签只有仓库简介，
+// 改用 API 取发布的版本号、时间、附件数和更新说明。没登录的 API 每小时 60 次，结果有缓存，够用
+async function fromGithubRelease(u) {
+    if (u.hostname.replace(/^www\./, '') !== 'github.com') return null;
+    const m = /^\/([\w.-]+)\/([\w.-]+)\/releases(?:\/(?:latest|tag\/([^/?#]+)))?\/?$/.exec(u.pathname);
+    if (!m || !(await allowed(u))) return null;
+    const [, owner, repo, tag] = m;
+    const api = `https://api.github.com/repos/${owner}/${repo}/releases`;
+    let notFound = false;
+    const json = async url => {
+        const r = await get(url, { limit: 1 << 20, headers: { Accept: 'application/vnd.github+json' } });
+        if (r.status === 404) notFound = true;
+        return r.status === 200 ? JSON.parse(r.body.toString('utf8')) : null;
+    };
+    let rel = tag ? await json(`${api}/tags/${encodeURIComponent(decodeURIComponent(tag))}`) : await json(`${api}/latest`);
+    if (!rel && !tag) {   // 只有预发布版时 latest 是 404，取最新的一个
+        notFound = false;
+        const list = await json(`${api}?per_page=1`);
+        rel = Array.isArray(list) ? list[0] : null;   // 一个发布都没有（只打了 tag）：退回去显示仓库卡片
+    }
+    // 仓库或发布不存在：确定没有卡片（false），不再试网页（只会拿到 GitHub 的通用页面）；
+    // 限流（403）、网络错误之类返回 null，退回去抓网页
+    if (!rel || !rel.tag_name) return notFound ? false : null;
+    const name = clean(rel.name, 120);
+    const date = rel.published_at ? new Date(rel.published_at).toISOString().slice(0, 10) : '';
+    const n = Array.isArray(rel.assets) ? rel.assets.length : 0;
+    const info = [date && `${date} 发布`, rel.prerelease && '预发布', n && `${n} 个附件`].filter(Boolean).join(' · ');
+    const body = plainMarkdown(rel.body, 600);
+    return {
+        url: u.href, site: 'GitHub', author: `${owner}/${repo}`,
+        // 名称里已经有版本号（「we-layerd 0.3.0」对 v0.3.0）就不再重复标签
+        title: !name ? rel.tag_name : name.includes(rel.tag_name.replace(/^v(?=\d)/, '')) ? name : `${name}（${rel.tag_name}）`,
+        desc: [info, body].filter(Boolean).join('\n'),
+        // GitHub 给每个发布生成的预览图（「New Release v0.3.0」、名称、简介、头像），和仓库卡片同一种大图。
+        // 地址里第一段本来是个哈希，只用来破缓存，随便填都行
+        image: `https://opengraph.githubassets.com/1/${owner}/${repo}/releases/tag/${encodeURIComponent(rel.tag_name)}`,
+        large: true,
+        icon: 'https://github.githubassets.com/favicons/favicon.png',
+    };
+}
+
 async function fromPage(u) {
     if (!(await allowed(u))) return null;
     // 读到 <body 为止（</head> 可能出现在 script 里，<body 不会早于 head 结束）
@@ -450,9 +510,10 @@ async function fromTencent(u) {
 
 async function resolve(url) {
     const u = new URL(url);
-    for (const src of [fromYoutube, fromPage, fromTencent]) {
+    for (const src of [fromYoutube, fromGithubRelease, fromPage, fromTencent]) {
         try {
             const d = await src(u);
+            if (d === false) return null;   // 来源确定没有这个东西，不再试别的
             if (!d) continue;
             for (const k of ['image', 'fallbackImage', 'icon'])
                 if (d[k] && !(await imageAllowed(d[k]))) d[k] = '';
@@ -570,4 +631,4 @@ function install() {
     log(`链接卡片已加载（本机抓取：${policy}）`);
 }
 
-module.exports = { install, _test: { parseHtml, resolve, allowed, imageAllowed, privateIp, knownHost, poll, inject, hostsFile } };
+module.exports = { install, _test: { plainMarkdown, parseHtml, resolve, allowed, imageAllowed, privateIp, knownHost, poll, inject, hostsFile } };
