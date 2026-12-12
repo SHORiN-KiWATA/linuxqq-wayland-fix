@@ -273,19 +273,21 @@
     const style = h('style');
     style.id = 'qqfix-lc-style';
     style.textContent = `
-.qqfix-lc{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:6px;max-width:100%;min-width:0}
+.qqfix-lc{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:6px;max-width:432px;min-width:0}
+/* 宽度上限要写成固定值：消息是网格布局，算列宽时百分比上限不算数，卡片会按简介不换行的长度把内容列撑宽，
+   列下面的表情回应（贴列的左边）就跑到老远的左边去了 */
 /* 气泡和卡片的父元素本来是横向 flex：改成纵向，卡片在气泡下面；自己的消息两者都靠右 */
 [data-qqfix-lc-host]{flex-direction:column!important;align-items:flex-start!important}
 [data-qqfix-lc-host="self"]{align-items:flex-end!important}
 .qqfix-lc.qqfix-lc-self{align-items:flex-end}
 ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
 .qqfix-lc-card{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;
-  width:fit-content;max-width:min(432px,100%);padding:10px 12px 12px;border-radius:8px;
+  width:fit-content;max-width:100%;padding:10px 12px 12px;border-radius:8px;
   border:1px solid color-mix(in srgb,currentColor 10%,transparent);
   background:color-mix(in srgb,currentColor 6%,transparent);
   font-size:13px;line-height:1.4;text-align:left;cursor:pointer;user-select:text;overflow:hidden}
 .qqfix-lc-card:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-.qqfix-lc-card.qqfix-lc-large{width:min(432px,100%)}
+.qqfix-lc-card.qqfix-lc-large{width:432px}
 .qqfix-lc-body{min-width:0;display:flex;flex-direction:column;gap:4px}
 .qqfix-lc-site{display:flex;align-items:center;gap:6px;font-size:12px;opacity:.7;min-width:0}
 .qqfix-lc-site span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
