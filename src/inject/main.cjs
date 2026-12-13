@@ -13,6 +13,13 @@ if (!off('QQ_PTT_FIX_DISABLE')) {
     } catch (error) {
         console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
     }
+    if (!off('QQ_PTT_SEND_DISABLE')) {
+        try {
+            require('./pttsend.cjs').install();
+        } catch (error) {
+            console.error('[qq-inject] 语音发送功能加载失败:', error && error.stack || error);
+        }
+    }
 }
 
 try {
