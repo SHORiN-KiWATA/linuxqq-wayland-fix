@@ -33,4 +33,10 @@ try {
     console.error('[qq-inject] 链接预览卡片加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./kickblock.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 群成员移出并拉黑菜单加载失败:', error && error.stack || error);
+}
+
 require(original);
