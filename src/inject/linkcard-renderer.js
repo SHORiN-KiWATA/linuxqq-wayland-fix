@@ -5,10 +5,9 @@
 //
 // QQ 把消息里识别出的链接画成 .text-element > span.text-link，这里只认这些（QQ 自己判断过是链接），
 // 不去正则匹配全文。闪传链接（qfile.qq.com/q/）交给 flashcard，引用框（.reply-element）里的不管。
-// 卡片插在气泡（.msg-content-container）后面，和闪传卡片一样；QQ 自己的 .link-info（同一类数据，
-// 大多是空的）在出了卡片的消息里隐藏。消息列表的节点会被复用给别的消息，每次扫描都核对
-// 气泡里的链接、左右（自己 / 别人的消息）和卡片对不对得上，对不上就撤掉重画。
-// 卡片只要求和气泡在同一个包装层里、排在气泡后面，不要求紧挨着（QQ 往中间插节点时不至于反复重画）。
+// 卡片放在消息（.message-container，网格布局）里单独的一行，排在表情回应下面：表情回应是贴着气泡的，
+// 卡片不插在两者中间。QQ 自己的 .link-info（同一类数据，大多是空的）在出了卡片的消息里隐藏。
+// 消息列表的节点会被复用给别的消息，每次扫描都核对气泡里的链接和卡片对不对得上，对不上就撤掉重画。
 //
 // 只请求出现在屏幕上的消息（IntersectionObserver）。结果由主进程回推 __qqfixLinkCardData(url, data)；
 // 主进程排不过来时回推 __qqfixLinkCardRetry(url)，下次看到再要。
@@ -22,6 +21,7 @@
     window.__qqfixLinkCard = true;
 
     const BUBBLE = '.msg-content-container';
+    const HOST = '.message-container';   // 一条消息（头像、昵称、气泡、表情回应）
     const MAX_CARDS = 3;
     const POLL_MAX = 20;
     const MAX_DATA = 1000;          // 记住的链接数（超过删最早的）
@@ -33,7 +33,7 @@
     const opens = [];               // 要用浏览器打开的 url，主进程下次轮询时取走
     const visible = new WeakSet();  // 出现在屏幕上的气泡
     const watched = new WeakSet();
-    const boxes = new WeakMap();    // 气泡 -> {key, shown, self, box}
+    const boxes = new WeakMap();    // 气泡 -> {key, shown, box}
     const io = new IntersectionObserver(entries => {
         let any = false;
         for (const e of entries) {
@@ -165,13 +165,13 @@
         return c;
     }
 
-    // 卡片还在这个气泡后面（同一个包装层里）吗
-    const placed = (bubble, box) => box.isConnected && box.parentElement === bubble.parentElement &&
-        !!(bubble.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING);
+    // 气泡所在的消息：卡片挂在它下面，位置由网格决定（见样式）
+    const hostOf = bubble => bubble.closest(HOST);
+    // 卡片还在这个气泡的消息里吗
+    const placed = (bubble, box) => box.isConnected && box.parentElement === hostOf(bubble);
 
     function render(bubble, links) {
         const key = links.join('\n');
-        const self = bubble.classList.contains('container--self');   // 节点会被复用给另一边的消息
         const cur = boxes.get(bubble);
         // 能画的卡片：数据到了、图片有了结果（加载中的先不画）；图片链接的图加载失败就不画
         const ready = [];
@@ -183,27 +183,17 @@
             ready.push({ d, pic });
         }
         const shown = ready.map(x => x.d.url + ' ' + (x.pic ? x.pic.src : '')).join('\n');
-        if (cur && cur.key === key && cur.shown === shown && cur.self === self && placed(bubble, cur.box)) {
-            markHost(bubble, self);
-            return;
-        }
+        if (cur && cur.key === key && cur.shown === shown && placed(bubble, cur.box)) return;
         if (cur) drop(bubble);
-        if (!ready.length) return;
-        const box = h('div', 'qqfix-lc' + (self ? ' qqfix-lc-self' : ''));   // 自己发的消息靠右
+        const host = hostOf(bubble);
+        if (!ready.length || !host) return;
+        const box = h('div', 'qqfix-lc');
         box.dataset.qqfixLcFor = key;
         box.addEventListener('dragstart', ev => ev.preventDefault());
         for (const { d, pic } of ready) box.append(card(d, pic));
-        bubble.after(box);
+        host.append(box);
         bubble.dataset.qqfixLc = '';   // 隐藏 QQ 自己的 .link-info
-        markHost(bubble, self);
-        boxes.set(bubble, { key, shown, self, box });
-    }
-
-    // 包装层改成纵向排列（见样式）。只在值不对时才写，免得每次扫描都改属性
-    function markHost(bubble, self) {
-        const p = bubble.parentElement;
-        const v = self ? 'self' : '';
-        if (p && p.dataset.qqfixLcHost !== v) p.dataset.qqfixLcHost = v;
+        boxes.set(bubble, { key, shown, box });
     }
 
     function drop(bubble) {
@@ -211,7 +201,6 @@
         if (cur) cur.box.remove();
         boxes.delete(bubble);
         delete bubble.dataset.qqfixLc;
-        if (bubble.parentElement) delete bubble.parentElement.dataset.qqfixLcHost;
     }
 
     // 标题用 Discord 那样的蓝色，深浅按 QQ 主题（别人消息的文字颜色是浅色 = 深色主题）
@@ -236,11 +225,9 @@
         // 撤掉对不上的卡片（气泡节点被换掉、卡片被挪走）
         for (const box of document.querySelectorAll('.qqfix-lc')) {
             const p = box.parentElement;
-            const b = p && p.querySelector(':scope > ' + BUBBLE);   // 一个包装层里只有一个气泡
+            const b = p && p.querySelector(BUBBLE);   // 一条消息里只有一个气泡
             const cur = b && boxes.get(b);
-            if (cur && cur.box === box && placed(b, box)) continue;
-            box.remove();
-            if (p && !(cur && cur.box.isConnected)) delete p.dataset.qqfixLcHost;
+            if (!(cur && cur.box === box && placed(b, box))) box.remove();
         }
         for (const bubble of document.querySelectorAll(BUBBLE)) {
             try {
@@ -273,13 +260,13 @@
     const style = h('style');
     style.id = 'qqfix-lc-style';
     style.textContent = `
-.qqfix-lc{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:6px;max-width:432px;min-width:0}
-/* 宽度上限要写成固定值：消息是网格布局，算列宽时百分比上限不算数，卡片会按简介不换行的长度把内容列撑宽，
-   列下面的表情回应（贴列的左边）就跑到老远的左边去了 */
-/* 气泡和卡片的父元素本来是横向 flex：改成纵向，卡片在气泡下面；自己的消息两者都靠右 */
-[data-qqfix-lc-host]{flex-direction:column!important;align-items:flex-start!important}
-[data-qqfix-lc-host="self"]{align-items:flex-end!important}
-.qqfix-lc.qqfix-lc-self{align-items:flex-end}
+/* 消息是 6 列的网格，三行：昵称、content（气泡）、tips（表情回应，贴 content 列的左边）。
+   卡片放在这三行后面新的一行，从 content 列起一直跨到那个 1fr 的空列：跨了弹性列的格子不参与算 content 列的宽度，
+   卡片再宽也不会把 content 列撑开（撑开了，自己发的短消息下面的表情回应会离气泡老远）。
+   自己的消息（--align-right）网格是反过来的，1fr 的空列是第 2 列，卡片靠右。 */
+.qqfix-lc{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:6px;
+  grid-row:-1;grid-column:content-start / -1;justify-self:start;max-width:min(432px,100%);min-width:0}
+${HOST}--align-right>.qqfix-lc{grid-column:2 / content-end;justify-self:end;align-items:flex-end}
 ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
 .qqfix-lc-card{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;
   width:fit-content;max-width:100%;padding:10px 12px 12px;border-radius:8px;
@@ -310,14 +297,11 @@ ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
 `;
     (document.head || document.documentElement).appendChild(style);
 
-    // 要重新扫描的变化：节点增删（自己的卡片除外）、气泡的 class（被复用给另一边的消息时只改 class）、
-    // 消息正文的文字（Vue 复用节点时可能只改文本节点）
+    // 要重新扫描的变化：节点增删（自己的卡片除外）、消息正文的文字（Vue 复用节点时可能只改文本节点）
     const ours = n => n.nodeType === 1 && (n.classList.contains('qqfix-lc') || !!n.closest('.qqfix-lc'));
     const mo = new MutationObserver(list => {
         for (const m of list) {
-            if (m.type === 'attributes') {
-                if (m.target.classList && m.target.classList.contains('msg-content-container')) return schedule();
-            } else if (m.type === 'characterData') {
+            if (m.type === 'characterData') {
                 const p = m.target.parentElement;
                 if (p && p.closest('.text-element')) return schedule();
             } else if (!ours(m.target) && ![...m.addedNodes, ...m.removedNodes].every(ours)) {
@@ -325,9 +309,7 @@ ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
             }
         }
     });
-    mo.observe(document.documentElement, {
-        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class'],
-    });
+    mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     scan();
 
     // 撤掉本脚本的一切（开发时重新注入前调用；正常运行用不到）
@@ -337,7 +319,6 @@ ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
         style.remove();
         for (const b of document.querySelectorAll('[data-qqfix-lc]')) drop(b);
         document.querySelectorAll('.qqfix-lc').forEach(e => e.remove());
-        document.querySelectorAll('[data-qqfix-lc-host]').forEach(e => delete e.dataset.qqfixLcHost);
         window.__qqfixLinkCardPoll = window.__qqfixLinkCardData = window.__qqfixLinkCardRetry = undefined;
         window.__qqfixLinkCard = false;
     };
