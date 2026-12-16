@@ -131,7 +131,8 @@ doctor() {
           done | head -1)
     if [[ -z "$pid" ]]; then
         pass "QQ 未运行"
-    elif tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -q 'libqq-wl-portal.so'; then
+    # QQ 启动后会清掉自己的 environ（/proc/$pid/environ 全是 NUL），看映射了哪些库更可靠。
+    elif grep -q 'libqq-wl-portal\.so' "/proc/$pid/maps" 2>/dev/null; then
         pass "QQ（PID $pid）已注入"
     else
         bad "QQ（PID $pid）没有注入：请完全退出 QQ（含托盘），再用 linuxqq-wayland-native-screenshare-fix 启动"
