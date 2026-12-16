@@ -46,4 +46,10 @@ try {
     console.error('[qq-inject] 群成员移出并拉黑菜单加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./winresize.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 内置浏览器窗口尺寸修复加载失败:', error && error.stack || error);
+}
+
 require(original);
