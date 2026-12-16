@@ -52,4 +52,10 @@ try {
     console.error('[qq-inject] 内置浏览器窗口尺寸修复加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./sharebar.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 屏幕共享工具栏开窗尺寸修复加载失败:', error && error.stack || error);
+}
+
 require(original);
