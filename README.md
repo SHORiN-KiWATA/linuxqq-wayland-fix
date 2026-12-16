@@ -81,7 +81,7 @@
 
   <img width="362" height="347" alt="图片" src="https://github.com/user-attachments/assets/3f3a55d5-1162-44d3-a1aa-1d46d7a45dfc" />
 
-  和普通图片一样，双击预览用 QQ 的图片查看器打开，不用先下载；要下载原文件点卡片外右下角的下载按钮（单击卡片不再直接下载）。
+  和普通图片一样，双击预览用 QQ 的图片查看器打开，不用先下载；要下载原文件点卡片右下角的下载按钮（单击卡片不再直接下载）。
 
   可以用 `QQ_FILE_THUMB_DISABLE=1` 关闭。
 
