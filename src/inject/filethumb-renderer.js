@@ -9,6 +9,7 @@
 // 写文件名和「大小 已下载」），用的也是这张缩略图；没下载的（.normal-file）才只有图标。
 // 所以这里只处理 .normal-file，照着 QQ 自己的预览样式画（尺寸、边框、圆角、渐变、字号都抄它的），
 // 下载完 QQ 换成它的预览时不跳样式。
+// 只认文件名是图片扩展名的：视频、PDF 等也带缩略图（第一帧 / 首页），它们保持 QQ 原来的文件卡片。
 //
 // 不改 QQ 的组件，只给 .file-element 打 data-qqfix-pic 属性、设缩略图和宽高两个 CSS 变量，
 // 由下面的样式画（Vue 重绘时会整体改写 class 和绑定的样式，但不碰别的属性和自定义变量）。
@@ -54,10 +55,16 @@
     const sizes = new Map();        // 缩略图路径 -> 宽高比（或 'loading' / 'error'）
     const dims = new Map();         // 缩略图路径 -> [宽, 高]（打开查看器时要）
 
+    // 只有图片文件才画成大图。视频、PDF 等也会带 picThumbPath（发送端生成的第一帧 / 首页），
+    // 画成大图后看着像图片，单击下载又被下面拦掉、双击只能看那一帧，视频就没法下载播放了。
+    // 按消息里的原文件名判断（发送端的文件名，和本地缓存那些乱起的扩展名不是一回事）。
+    const IMAGE_EXT = /\.(jpe?g|jpe|jfif|png|apng|gif|webp|bmp|heic|heif|avif|tiff?)$/i;
+
     function thumbOf(msgElement) {
         try {
             const fe = msgElement && msgElement.fileElement;
-            const map = fe && fe.picThumbPath;
+            if (!fe || !IMAGE_EXT.test(String(fe.fileName || ''))) return '';
+            const map = fe.picThumbPath;
             if (!map) return '';
             const paths = map instanceof Map ? [...map.values()] : Object.values(map);
             return paths.find(p => typeof p === 'string' && p.startsWith('/')) || '';
