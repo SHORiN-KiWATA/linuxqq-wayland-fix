@@ -17,6 +17,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const ntkernel = require('./ntkernel.cjs');
+const { getSttConfig, transcribe } = require('./ptt-stt.cjs');
 
 const TAG = '[qq-pttsend]';
 const ENCODER = path.join(__dirname, '..', 'qq-ptt-decode');
@@ -159,18 +160,41 @@ async function handleSend(wc, req) {
     }
 }
 
-function poll(wc) {
+let sttBusy = false;
+async function handleStt(wc, req, config, isCurrent) {
+    if (typeof req.id !== 'string' || !/^[0-9a-f-]{36}$/.test(req.id)) return;
+    const reply = payload => {
+        if (isCurrent()) notify(wc, { kind: 'stt', id: req.id, ...payload });
+    };
+    if (!config || sttBusy) {
+        reply({ ok: false, error: config ? '已有录音正在转文字' : '本地语音识别未启用' });
+        return;
+    }
+    sttBusy = true;
+    try {
+        reply({ ok: true, text: await transcribe(req.pcmBase64, config) });
+    } catch (error) {
+        reply({ ok: false, error: errMsg(error) });
+    } finally {
+        sttBusy = false;
+    }
+}
+
+function poll(wc, config, getGeneration) {
     let busy = false;
     const timer = setInterval(() => {
         if (busy || wc.isDestroyed()) return;
         const win = BrowserWindow.fromWebContents(wc);
         if (win && (!win.isVisible() || win.isMinimized())) return;
         busy = true;
+        const generation = getGeneration();
+        const isCurrent = () => !wc.isDestroyed() && generation === getGeneration();
         wc.executeJavaScript('window.__qqfixPttSendPoll ? window.__qqfixPttSendPoll() : null')
             .then(list => {
-                if (!Array.isArray(list)) return;
+                if (!Array.isArray(list) || !isCurrent()) return;
                 for (const req of list.slice(0, 4)) {
-                    handleSend(wc, req).catch(e => log('发送异常:', errMsg(e)));
+                    if (req?.kind === 'stt') void handleStt(wc, req, config, isCurrent);
+                    else if (req && !req.kind) handleSend(wc, req).catch(e => log('发送异常:', errMsg(e)));
                 }
             })
             .catch(() => {})
@@ -185,13 +209,16 @@ function install() {
         return;
     }
     ntkernel.install(); // 赶在 QQ 加载 wrapper.node 之前
-    const renderer = fs.readFileSync(path.join(__dirname, 'pttsend-renderer.js'), 'utf8');
+    const stt = getSttConfig();
+    const renderer = `window.__qqfixPttSttEnabled = ${!!stt};\n`
+        + fs.readFileSync(path.join(__dirname, 'pttsend-renderer.js'), 'utf8');
     app.on('web-contents-created', (_event, wc) => {
-        let stop = null;
+        let stop = null, generation = 0;
         wc.on('dom-ready', () => {
+            generation++;
             if (wc.isDestroyed() || !wc.getURL().startsWith(RENDERER_PAGE)) return;
             wc.executeJavaScript(renderer).catch(error => log('注入录音界面失败:', errMsg(error)));
-            if (!stop) stop = poll(wc);
+            if (!stop) stop = poll(wc, stt, () => generation);
         });
         wc.once('destroyed', () => { if (stop) stop(); });
     });

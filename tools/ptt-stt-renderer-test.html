@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PTT STT fixture</title>
+<div id="app" data-v-app>
+  <div class="composer">
+    <div><div class="chat-func-bar"><span id="id-func-bar-folder"></span></div></div>
+    <div id="draft" contenteditable="true">已有草稿</div>
+  </div>
+</div>
+<output id="result">PENDING</output>
+<script>
+const peer = { chatType: 1, peerUid: 'fixture-a' };
+document.querySelector('#app')._vnode = { component: { props: { peer, msgLogger: {} } } };
+window.__qqfixPttSttEnabled = true;
+let cursor = Date.now(), proc, micStops = 0;
+Date.now = () => cursor;
+Object.defineProperty(navigator, 'mediaDevices', { value: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() { micStops++; } }] }),
+}});
+window.AudioContext = class {
+    sampleRate = 24000;
+    state = 'running';
+    node() { return { connect() {}, disconnect() {} }; }
+    createMediaStreamSource() { return this.node(); }
+    createScriptProcessor() { return proc = this.node(); }
+    createGain() { return { ...this.node(), gain: {} }; }
+    close() { this.state = 'closed'; }
+};
+</script>
+<script src="../src/inject/pttsend-renderer.js"></script>
+<script>
+(async () => {
+    const assert = (condition, message) => { if (!condition) throw new Error(message); };
+    const draft = document.getElementById('draft');
+    const mic = document.querySelector('.qq-ps-btn');
+    assert(mic, '麦克风按钮未出现');
+    async function record() {
+        mic.click();
+        await Promise.resolve();
+        assert(document.querySelector('.qq-ps-stt'), '录音条没有转文字按钮');
+        const audio = new Float32Array(12000).fill(0.2);
+        proc.onaudioprocess({ inputBuffer: { getChannelData: () => audio } });
+        cursor += 500;
+    }
+    function getStt() {
+        document.querySelector('.qq-ps-stt').click();
+        const jobs = window.__qqfixPttSendPoll();
+        assert(jobs.length === 1 && jobs[0].kind === 'stt' && !jobs[0].peer, '录音转文字走了错误的队列');
+        assert(atob(jobs[0].pcmBase64).length === 16000, 'PCM 采样数错误');
+        return jobs[0].id;
+    }
+    await record();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    draft.dispatchEvent(enter);
+    assert(enter.defaultPrevented && !window.__qqfixPttSendPoll().length, '回车意外发出语音');
+    const id = getStt();
+    assert(micStops === 1, '转文字时没有释放麦克风');
+    window.__qqfixPttSendResult({ kind: 'stt', id, ok: true, text: '识别文字' });
+    assert(draft.textContent === '已有草稿 识别文字', '未追加文字或覆盖了草稿：' + draft.textContent);
+    assert(!window.__qqfixPttSendPoll().length, '转写结果自动发出');
+    await record();
+    const switchedId = getStt();
+    peer.peerUid = 'fixture-b';
+    window.__qqfixPttSendResult({ kind: 'stt', id: switchedId, ok: true, text: '别的聊天' });
+    assert(!draft.textContent.includes('别的聊天'), '跨聊天插入');
+    await record();
+    const noEditorId = getStt();
+    draft.removeAttribute('contenteditable');
+    window.__qqfixPttSendResult({ kind: 'stt', id: noEditorId, ok: true, text: '备用文字' });
+    assert(document.querySelector('.qq-ps-stt-preview textarea')?.value === '备用文字', '编辑器不可用时没有备用文字');
+    document.querySelector('.qq-ps-stt-preview button').click();
+    await record();
+    document.querySelector('.qq-ps-send').click();
+    const outgoing = window.__qqfixPttSendPoll();
+    assert(outgoing.length === 1 && !outgoing[0].kind && outgoing[0].peer.peerUid === 'fixture-b', '原语音发送路径受影响');
+    document.getElementById('result').textContent = 'PASS: renderer STT';
+})().catch(e => { document.getElementById('result').textContent = 'FAIL: ' + e.message; });
+</script>

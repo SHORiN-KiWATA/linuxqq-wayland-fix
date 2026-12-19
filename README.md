@@ -53,6 +53,8 @@
 
   修复后语音气泡恢复成 QQ 原生的样子，可以播放、暂停、拖动进度，并且支持转文字；聊天输入栏工具区多了麦克风按钮，可以直接录制并发送语音消息，可以用 `QQ_PTT_SEND_DISABLE=1` 单独关闭。
 
+  本机装有 `/usr/bin/whisper-cli` 和多语言模型 `~/.local/share/whisper/models/ggml-small-q5_1.bin` 时，录音条提供「转成文字」。普通话录音在本机识别，成功后附加到当前会话的输入框，不会自动发送或上传音频。无法定位输入框时可手动复制识别结果。可用 `QQ_PTT_STT_MODEL` 指定模型、`QQ_PTT_STT_CLI` 指定程序的绝对路径，或 `QQ_PTT_STT_DISABLE=1` 关闭。
+
   https://github.com/user-attachments/assets/5b993fe9-9b7f-4acb-bbd8-fef20a83207a
 
 - 语音延迟

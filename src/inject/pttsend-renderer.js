@@ -9,6 +9,9 @@
     window.__qqfixPttSend = true;
 
     const TARGET_SR = 24000;
+    const STT_SR = 16000;
+    const sttEnabled = window.__qqfixPttSttEnabled === true;
+    let pendingStt = null;
     const MAX_SEC = 60;
     const MIN_SEC = 0.4;
     const BAR_COUNT = 32;
@@ -30,7 +33,23 @@
 
     window.__qqfixPttSendPoll = () => sendQueue.splice(0);
     window.__qqfixPttSendResult = res => {
-        if (res && !res.ok) toast(`发送语音失败：${res.error || '未知错误'}`);
+        if (res?.kind !== 'stt') {
+            if (res && !res.ok) toast(`发送语音失败：${res.error || '未知错误'}`);
+            return;
+        }
+        const job = pendingStt;
+        if (!job || res.id !== job.id) return;
+        clearTimeout(job.timer);
+        clearInterval(job.guard);
+        pendingStt = null;
+        if (job.leftChat || !sameChat(job)) return;
+        if (!res.ok) {
+            toast(`转文字失败：${res.error || '未知错误'}`);
+            return;
+        }
+        const text = typeof res.text === 'string' && res.text.trim();
+        if (!text) { toast('没有识别到语音'); return; }
+        if (!insertTranscript(job, text)) showTranscript(job, text);
     };
 
     // ---------- 主题同步（兼容浅色、深色与 QQ 自定义主题） ----------
@@ -138,6 +157,7 @@
   background:var(--overlay_hover,var(--qps-hover));
   color:var(--text_primary,var(--qps-text));
 }
+.qq-ps-stt-preview textarea{flex:1;min-width:0;color:inherit;background:transparent;font:inherit}
 .qq-ps-send{
   background:var(--qps-brand);color:#fff;
 }
@@ -193,6 +213,60 @@
             if (vn.suspense) stack.push(vn.suspense.activeBranch);
         }
         return root || (all.size === 1 ? [...all.values()][0] : null);
+    }
+
+    function sameChat(job) {
+        if (!job.anchor?.isConnected) return false;
+        const peer = currentPeer();
+        return !!peer && `${peer.chatType}:${peer.peerUid}` === job.peerKey;
+    }
+
+    // 只在同一输入区找到唯一编辑器时写入；保留已有文字，绝不触发发送。
+    function insertTranscript(job, text) {
+        if (!sameChat(job)) return false;
+        let editor = null;
+        let scope = job.anchor;
+        for (let hop = 0; hop < 4 && (scope = scope.parentElement); hop++) {
+            if (scope === document.body || scope.matches('#app,[data-v-app]')) break;
+            const editors = [...scope.querySelectorAll('[contenteditable="true"],[contenteditable="plaintext-only"]')]
+                .filter(el => el.getClientRects().length && !el.closest('[aria-hidden="true"]') &&
+                    !el.parentElement?.closest('[contenteditable="true"],[contenteditable="plaintext-only"]'));
+            if (editors.length > 1) return false;
+            if (editors.length === 1) { editor = editors[0]; break; }
+        }
+        if (!editor) return false;
+        editor.focus({ preventScroll: true });
+        const selection = window.getSelection();
+        if (document.activeElement !== editor || !selection) return false;
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const hasDraft = editor.textContent.trim() || editor.querySelector('img,[contenteditable="false"]');
+        return document.execCommand('insertText', false, (hasDraft ? ' ' : '') + text);
+    }
+
+    function showTranscript(job, text) {
+        const preview = document.createElement('div');
+        preview.className = 'qq-ps-bar qq-ps-stt-preview';
+        const field = document.createElement('textarea');
+        field.setAttribute('aria-label', '识别结果，无法自动填入时可手动复制');
+        field.value = text;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'qq-ps-act qq-ps-cancel';
+        close.textContent = '关闭';
+        const dismiss = () => { clearInterval(guard); preview.remove(); };
+        const guard = setInterval(() => {
+            if (!preview.isConnected || !sameChat(job)) dismiss();
+        }, 150);
+        close.onclick = dismiss;
+        preview.append(field, close);
+        job.anchor.after(preview);
+        field.focus();
+        field.select();
+        toast('找不到唯一的 QQ 输入框，可以手动复制识别结果');
     }
 
     // ---------- PCM 重采样、波形与 Base64 ----------
@@ -394,7 +468,8 @@
             '<div class="qq-ps-wave">' + '<span class="qq-ps-wbar"></span>'.repeat(BAR_COUNT) + '</div>' +
             '<div class="qq-ps-actions">' +
                 '<button type="button" class="qq-ps-act qq-ps-cancel">取消</button>' +
-                '<button type="button" class="qq-ps-act qq-ps-send">发送</button>' +
+                (sttEnabled ? '<button type="button" class="qq-ps-act qq-ps-cancel qq-ps-stt">转成文字</button>' : '') +
+                '<button type="button" class="qq-ps-act qq-ps-send">发送语音</button>' +
             '</div>';
 
         const anchor = findInsertAnchor(btn);
@@ -406,6 +481,7 @@
         const waveEls = [...bar.querySelectorAll('.qq-ps-wbar')];
         const cancelBtn = bar.querySelector('.qq-ps-cancel');
         const sendBtn = bar.querySelector('.qq-ps-send');
+        const sttBtn = bar.querySelector('.qq-ps-stt');
 
         const r = {
             peer,
@@ -426,9 +502,15 @@
         rec = r;
         setMicActive(true);
 
-        function finishAndSend() {
+        function finishAndSend(kind = 'voice') {
             if (r.sending || rec !== r) return;
-            const elapsed = (Date.now() - r.startedAt) / 1000;
+            if (kind === 'stt' && pendingStt) { toast('上一条录音正在转文字'); return; }
+            if (kind === 'stt' && !sameChat({ anchor, peerKey: r.peerKey })) {
+                cleanupRec(r);
+                toast('聊天已切换，已取消转文字');
+                return;
+            }
+            const elapsed = ((r.stoppedAt || Date.now()) - r.startedAt) / 1000;
             if (elapsed < MIN_SEC) {
                 cleanupRec(r);
                 toast('说话时间太短');
@@ -440,21 +522,41 @@
             cleanupRec(r);
             try {
                 const raw = concatFloat32(r.chunks);
+                if (kind === 'stt') {
+                    const pcm = resampleToInt16(raw, srcRate, STT_SR);
+                    const id = crypto.randomUUID();
+                    const job = { id, anchor, peerKey: r.peerKey };
+                    job.guard = setInterval(() => { if (!sameChat(job)) job.leftChat = true; }, 150);
+                    job.timer = setTimeout(() => {
+                        if (pendingStt !== job) return;
+                        clearInterval(job.guard);
+                        pendingStt = null;
+                        const queued = sendQueue.findIndex(req => req.id === id);
+                        if (queued >= 0) sendQueue.splice(queued, 1);
+                        if (!job.leftChat && sameChat(job)) toast('转文字超时，请重试');
+                    }, 100000);
+                    pendingStt = job;
+                    sendQueue.push({ kind: 'stt', id, pcmBase64: int16ToBase64(pcm) });
+                    toast('正在本机转文字…');
+                    return;
+                }
                 const durationSec = Math.max(1, Math.min(MAX_SEC, Math.round(raw.length / srcRate)));
                 const pcm = resampleToInt16(raw, srcRate, TARGET_SR);
                 const waveAmplitudes = computeWaveAmplitudes(raw, raw.length / srcRate);
                 const pcmBase64 = int16ToBase64(pcm);
                 sendQueue.push({ id: nextId++, peer: r.peer, pcmBase64, durationSec, waveAmplitudes });
             } catch (error) {
-                toast(`发送语音失败：${error && error.message || error}`);
+                toast(`${kind === 'stt' ? '转文字' : '发送语音'}失败：${error && error.message || error}`);
             }
         }
 
         cancelBtn.addEventListener('click', e => { e.stopPropagation(); cleanupRec(r); });
         sendBtn.addEventListener('click', e => { e.stopPropagation(); finishAndSend(); });
 
+        sttBtn?.addEventListener('click', e => { e.stopPropagation(); finishAndSend('stt'); });
+
         r.onKey = e => {
-            if (rec !== r || r.sending) return;
+            if (rec !== r || r.sending || e.isComposing) return;
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
@@ -462,7 +564,9 @@
             } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
                 e.preventDefault();
                 e.stopPropagation();
-                finishAndSend();
+                if (!sttEnabled || e.target === sendBtn) finishAndSend();
+                else if (e.target === sttBtn) finishAndSend('stt');
+                else if (e.target === cancelBtn) cleanupRec(r);
             }
         };
         document.addEventListener('keydown', r.onKey, true);
@@ -482,7 +586,19 @@
             const elapsed = (Date.now() - r.startedAt) / 1000;
             timeEl.textContent = fmtTime(elapsed);
             timeEl.classList.toggle('is-warn', elapsed >= MAX_SEC - 10);
-            if (elapsed >= MAX_SEC) finishAndSend();
+            if (elapsed >= MAX_SEC && !r.stoppedAt) {
+                if (!sttEnabled) finishAndSend();
+                else {
+                    r.stoppedAt = Date.now();
+                    stopHardware(r);
+                    // 录满时保留选择，不因想转文字而意外发出原录音。
+                    document.addEventListener('keydown', r.onKey, true);
+                    r.timer = setInterval(() => {
+                        if (!sameChat({ anchor, peerKey: r.peerKey })) cleanupRec(r);
+                    }, 150);
+                    toast('录音已停止，选择转成文字或发送语音');
+                }
+            }
         }, 150);
 
         // 实时波形滚动
