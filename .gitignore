@@ -9,3 +9,7 @@ build/
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar.*
 /qq-ptt-decode
+
+/wine-host.exe
+/wine-host.exe.so
+/native/remote-assist/target/

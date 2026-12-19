@@ -1,0 +1,13 @@
+[package]
+name = "qq-remote-assist-native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+gst = { package = "gstreamer", version = "0.24" }
+gst-app = { package = "gstreamer-app", version = "0.24", features = ["v1_20"] }
+gst-video = { package = "gstreamer-video", version = "0.24" }

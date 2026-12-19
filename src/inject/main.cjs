@@ -58,4 +58,12 @@ try {
     console.error('[qq-inject] 屏幕共享工具栏开窗尺寸修复加载失败:', error && error.stack || error);
 }
 
+if (!off('QQ_REMOTE_ASSIST_DISABLE')) {
+    try {
+        require('./remote-assist.cjs').install();
+    } catch (error) {
+        console.error('[qq-inject] 远程协助入口加载失败:', error && error.stack || error);
+    }
+}
+
 require(original);

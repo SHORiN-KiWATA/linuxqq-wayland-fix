@@ -48,6 +48,9 @@ SCREENSHOT_LIB="$LIBDIR/libqq-screenshot.so"
 BORDERFIX_LIB="$LIBDIR/libqq-borderfix.so"
 INJECT_LIB="$LIBDIR/libqq-inject.so"
 INJECT_ENTRY="$LIBDIR/inject/main.cjs"
+REMOTE_ASSIST_LIB="$LIBDIR/libqq-remote-assist.so"
+REMOTE_ASSIST_HOST="$LIBDIR/wine-host.exe"
+REMOTE_ASSIST_DLL="${QQ_REMOTE_ASSIST_DLL_PATH:-${XDG_DATA_HOME:-$HOME/.local/share}/linuxqq-wayland-fix/remote/qremoting_sdk.dll}"
 LOG="${QQ_WAYLAND_FIX_LOG:-${XDG_RUNTIME_DIR:-/tmp}/linuxqq-wayland-fix.log}"
 QQ_CRASH_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/QQ/crash_files"
 CRASH_KEEP="${XDG_CACHE_HOME:-$HOME/.cache}/linuxqq-wayland-fix/crash"
@@ -511,7 +514,26 @@ sharebar_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
-inject_enabled() { ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled || kickblock_enabled || winresize_enabled || sharebar_enabled; }
+remote_assist_plugin() { printf '%s\n' "${QQ_REMOTE_ASSIST_PLUGIN:-$REMOTE_ASSIST_LIB}"; }
+remote_assist_host() { printf '%s\n' "${QQ_REMOTE_ASSIST_WINE_HOST:-$REMOTE_ASSIST_HOST}"; }
+
+remote_assist_enabled() {
+    [[ -z "${QQ_REMOTE_ASSIST_DISABLE:-}" || "${QQ_REMOTE_ASSIST_DISABLE}" == 0 ]] || return 1
+    [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" && -r "$LIBDIR/inject/remote-assist.cjs" ]] || return 1
+    local plugin host dll
+    plugin=$(remote_assist_plugin)
+    [[ -f "$plugin" && -r "$plugin" ]] || return 1
+    [[ "$plugin" == "$REMOTE_ASSIST_LIB" ]] || return 0
+    host=$(remote_assist_host)
+    dll="${QQ_REMOTE_ASSIST_DLL_PATH:-$REMOTE_ASSIST_DLL}"
+    [[ -r "$host" && -r "$host.so" && -r "$dll" ]] || return 1
+    command -v "${QQ_REMOTE_ASSIST_WINE:-wine}" >/dev/null 2>&1
+}
+
+inject_enabled() {
+    ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled ||
+        kickblock_enabled || winresize_enabled || sharebar_enabled || remote_assist_enabled
+}
 
 clipboard_state() {
     if clipboard_auto_disabled; then
@@ -1168,6 +1190,15 @@ for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB
 done
 # libqq-inject.so 让 QQ 主进程先加载这个入口（语音消息播放、闪传卡片），再照常启动
 inject_enabled && export QQ_WAYLAND_FIX_INJECT="$INJECT_ENTRY"
+if remote_assist_enabled; then
+    export QQ_REMOTE_ASSIST_PLUGIN="$(remote_assist_plugin)"
+    if [[ "$QQ_REMOTE_ASSIST_PLUGIN" == "$REMOTE_ASSIST_LIB" ]]; then
+        export QQ_REMOTE_ASSIST_WINE_HOST="$(remote_assist_host)"
+        export QQ_REMOTE_ASSIST_DLL_PATH="${QQ_REMOTE_ASSIST_DLL_PATH:-$REMOTE_ASSIST_DLL}"
+    fi
+else
+    unset QQ_REMOTE_ASSIST_PLUGIN
+fi
 ptt_enabled || export QQ_PTT_FIX_DISABLE=1   # 入口据此跳过语音修复（比如缺 qq-ptt-decode）
 export LD_PRELOAD="$preload${LD_PRELOAD:+:$LD_PRELOAD}"
 

@@ -31,6 +31,12 @@ CB_LIB     := libqq-clipbridge.so
 SH_LIB     := libqq-screenshot.so
 BF_LIB     := libqq-borderfix.so
 INJ_LIB    := libqq-inject.so
+REMOTE_ASSIST_LIB := libqq-remote-assist.so
+REMOTE_ASSIST_HOST := wine-host.exe
+WINEGCC ?= winegcc
+CARGO ?= cargo
+HAVE_WINEGCC := $(shell command -v $(WINEGCC) >/dev/null 2>&1 && echo 1)
+PPAPI_INC := src/remote-assist
 PTT_DECODE := qq-ptt-decode
 SHOT_HELPER := qq-screenshot-helper
 SHOT_HELPER_DESKTOP := $(SHOT_HELPER).desktop
@@ -39,7 +45,7 @@ CB_PROTOCOLS := ext-data-control-v1 wlr-data-control-unstable-v1
 CB_GEN_H   := $(CB_PROTOCOLS:%=build/%-client-protocol.h)
 CB_GEN_C   := $(CB_PROTOCOLS:%=build/%-protocol.c)
 
-all: $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
+all: $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(REMOTE_ASSIST_LIB) $(if $(HAVE_WINEGCC),$(REMOTE_ASSIST_HOST)) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
 
 build/qq-wl-portal.o: src/qq-wl-portal.c
 	@mkdir -p build
@@ -108,12 +114,25 @@ $(CMD): $(CMD).in
 	sed -e 's|@LIBEXECDIR@|$(LIBEXECDIR)|g' -e 's|@VERSION@|$(VERSION)|g' $< > $@
 	chmod +x $@
 
+# 远程协助：Linux 侧 PPAPI 垫片 + Wine 里跑的腾讯 Windows 远控插件宿主
+$(REMOTE_ASSIST_LIB): src/remote-assist/linux_plugin.c src/remote-assist/proto.h $(wildcard $(PPAPI_INC)/ppapi/c/*.h)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -shared -Wall -Wextra -I$(PPAPI_INC) \
+	    $(LDFLAGS) -o $@ src/remote-assist/linux_plugin.c -ldl -lpthread
+
+$(REMOTE_ASSIST_HOST): src/remote-assist/wine_host.c src/remote-assist/proto.h $(wildcard $(PPAPI_INC)/ppapi/c/*.h)
+	$(WINEGCC) -m64 -I$(PPAPI_INC) -o $@ src/remote-assist/wine_host.c -lws2_32
+
 install: all
 	install -Dm755 $(SS_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SS_LIB)
 	install -Dm755 $(CB_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(CB_LIB)
 	install -Dm755 $(SH_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SH_LIB)
 	install -Dm755 $(BF_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(BF_LIB)
 	install -Dm755 $(INJ_LIB)        $(DESTDIR)$(LIBEXECDIR)/$(INJ_LIB)
+	install -Dm755 $(REMOTE_ASSIST_LIB) $(DESTDIR)$(LIBEXECDIR)/$(REMOTE_ASSIST_LIB)
+	if [ -f $(REMOTE_ASSIST_HOST) ] && [ -f $(REMOTE_ASSIST_HOST).so ]; then \
+	    install -Dm755 $(REMOTE_ASSIST_HOST) $(DESTDIR)$(LIBEXECDIR)/$(REMOTE_ASSIST_HOST); \
+	    install -Dm755 $(REMOTE_ASSIST_HOST).so $(DESTDIR)$(LIBEXECDIR)/$(REMOTE_ASSIST_HOST).so; \
+	fi
 	install -Dm755 $(PTT_DECODE)     $(DESTDIR)$(LIBEXECDIR)/$(PTT_DECODE)
 	for f in src/inject/*; do install -Dm644 "$$f" "$(DESTDIR)$(LIBEXECDIR)/inject/$${f##*/}"; done
 	install -Dm755 $(SHOT_HELPER)     $(DESTDIR)$(LIBEXECDIR)/$(SHOT_HELPER)
@@ -124,9 +143,10 @@ install: all
 	install -Dm644 README.md         $(DESTDIR)$(DOCDIR)/README.md
 	for f in docs/*.md; do install -Dm644 "$$f" "$(DESTDIR)$(DOCDIR)/$$f"; done
 	install -Dm644 LICENSE           $(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE
+	install -Dm644 $(PPAPI_INC)/ppapi/LICENSE $(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE.chromium-ppapi
 
 clean:
-	rm -rf build src/*.o $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
+	rm -rf build src/*.o $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(REMOTE_ASSIST_LIB) $(REMOTE_ASSIST_HOST) $(REMOTE_ASSIST_HOST).so $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
 
 print-version:
 	@echo $(VERSION)
@@ -139,4 +159,7 @@ build/dmabuf-format-test: tools/dmabuf-format-test.c src/qq-wl-portal.c
 check-dmabuf: build/dmabuf-format-test
 	./build/dmabuf-format-test
 
-.PHONY: all install clean print-version check-dmabuf
+remote-assist-native:
+	$(CARGO) build --locked --release --manifest-path native/remote-assist/Cargo.toml
+
+.PHONY: all install clean print-version check-dmabuf remote-assist-native

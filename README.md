@@ -230,6 +230,30 @@ linuxqq-wayland-fix uninstall   # 恢复原样
 
 用 Gear Lever、AppImageLauncher 管理的 QQ AppImage，快捷方式本来就在 `~/.local/share/applications/` 里，`install` 会就地改写它（原文件备份，`uninstall` 还原），改成通过修复版启动那个 AppImage，Gear Lever 里照样能看到和更新 QQ；用它们更新 QQ 后快捷方式会被重写，再运行一次 `install`。没装 `linuxqq` 时，「QQ（Wayland修复版）」也会从这些快捷方式里找到 AppImage；手动放的 AppImage 用 `QQ_WAYLAND_FIX_QQ=/path/to/QQ.AppImage` 指定。
 
+### QQ 原生远程协助（实验性）
+
+私聊输入工具栏的「远程协助」提供「请求控制对方电脑」和「邀请对方远程协助」。两项操作交给 QQ 自己的远程协助流程，使用 QQ 的邀请和确认界面。
+
+在 Linux QQ 3.2.36-55723 的 Ubuntu VM 中已验证入口显示和原生插件加载。实际邀请后的插件启动、对端画面和键鼠仍待打通。详见 [原生 Rust 原型](native/remote-assist/README.md)。
+
+Linux QQ 只注册了音视频 `libAVSDKPlugin.so`，没有注册好友远控需要的 `application/x-ppapi-remoteSDK` 组件。本项目通过一个 Linux PPAPI 垫片（`libqq-remote-assist.so`）把这些接口转给跑在 Wine 里的腾讯原版 Windows 组件 `qremoting_sdk.dll`，因此会话、信令和中继仍然走 QQ 自己的协议。
+
+使用前需要：
+
+1. 系统装有 64 位 `wine`（运行时）和 `7z`（只用于取组件）；
+2. 运行 `python3 tools/fetch-remote-sdk.py`，从腾讯官方 Windows QQ 安装包里提取 `qremoting_sdk.dll` 到 `~/.local/share/linuxqq-wayland-fix/remote/`。
+
+启动器在 `libqq-remote-assist.so`、`wine-host.exe`、`wine` 和上面的 DLL 都存在时会自动启用组件注册；缺任一文件时入口仍显示但置灰。可用环境变量：
+
+- `QQ_REMOTE_ASSIST_DISABLE=1`：关闭入口；
+- `QQ_REMOTE_ASSIST_DLL_PATH=/path/to/qremoting_sdk.dll`：指定腾讯组件位置；
+- `QQ_REMOTE_ASSIST_PLUGIN=/path/to/libqq-remote-assist.so`：手动指定 Linux 垫片；
+- `QQ_REMOTE_ASSIST_WINE=/path/to/wine`：指定 Wine 命令；
+- `QQ_REMOTE_ASSIST_LOG=/path/to/log`：输出垫片与 Wine 宿主日志。
+- `QQ_REMOTE_ASSIST_DEBUG_LOG=/path/to/trace`：记录 QQ 远控菜单调用和部分邀请流程阶段。日志仅包含阶段、窗口编号和功能状态。
+
+当前限制：垫片走插件自带的 Graphics2D 软渲染回退（未桥接 Graphics3D），音频接口暂为占位，键盘鼠标需要被控端通过 Wine 侧调用 Windows 输入接口；只适配 x86_64 QQ。组件由启动器自动注册后，QQ 原有的音视频插件注册保持不变。
+
 ## 已知问题或解决办法
 
 - 使用 Easy Effects 时，需在它的输入和输入排除名单里都加上 `TRAE`，否则 QQ 一开共享就会崩；
