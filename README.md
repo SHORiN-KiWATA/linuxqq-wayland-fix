@@ -85,6 +85,10 @@
 
   可以用 `QQ_FILE_THUMB_DISABLE=1` 关闭。
 
+- 群投票和 PK 卡片预览
+
+  在群聊里显示普通投票和 PK 的标题和选项。投票和查看结果请使用手机 QQ。可以用 `QQ_VOTEPK_DISABLE=1` 关闭。
+
 - 链接预览卡片
 
   Linux QQ 自带的链接预览靠腾讯服务器解析，大多数链接（bilibili、GitHub、YouTube……）都没有预览。

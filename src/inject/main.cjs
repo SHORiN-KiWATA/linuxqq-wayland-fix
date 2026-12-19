@@ -34,6 +34,14 @@ try {
     console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
 }
 
+if (!off('QQ_VOTEPK_DISABLE')) {
+    try {
+        require('./votepk.cjs').install();
+    } catch (error) {
+        console.error('[qq-inject] 投票 PK 卡片加载失败:', error && error.stack || error);
+    }
+}
+
 try {
     require('./linkcard.cjs').install();
 } catch (error) {
