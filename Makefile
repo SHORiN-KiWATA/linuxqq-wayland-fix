@@ -30,6 +30,7 @@ SS_LIB     := libqq-wl-portal.so
 CB_LIB     := libqq-clipbridge.so
 SH_LIB     := libqq-screenshot.so
 BF_LIB     := libqq-borderfix.so
+IME_LIB    := libqq-ime.so
 INJ_LIB    := libqq-inject.so
 PTT_DECODE := qq-ptt-decode
 SHOT_HELPER := qq-screenshot-helper
@@ -39,7 +40,7 @@ CB_PROTOCOLS := ext-data-control-v1 wlr-data-control-unstable-v1
 CB_GEN_H   := $(CB_PROTOCOLS:%=build/%-client-protocol.h)
 CB_GEN_C   := $(CB_PROTOCOLS:%=build/%-protocol.c)
 
-all: $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
+all: $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(IME_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
 
 build/qq-wl-portal.o: src/qq-wl-portal.c
 	@mkdir -p build
@@ -93,6 +94,12 @@ $(BF_LIB): src/qq-borderfix.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -Wall -Wextra \
 	    $(LDFLAGS) -shared -Wl,-z,defs -o $@ src/qq-borderfix.c -lpthread -ldl
 
+# 输入法浮窗位置：socket 层拦 Wayland 出站/入站，补 text-input-v3 done，
+# 让 Chromium 144 立刻发出光标矩形（模拟上游 0fda7673 的修复）
+$(IME_LIB): src/qq-ime.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -Wall -Wextra \
+	    $(LDFLAGS) -shared -Wl,-z,defs -o $@ src/qq-ime.c -lpthread -ldl
+
 # JS 注入入口：QQ 主进程读 package.json 时换成指向 src/inject/main.cjs 的副本
 $(INJ_LIB): src/qq-inject.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -Wall -Wextra \
@@ -113,6 +120,7 @@ install: all
 	install -Dm755 $(CB_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(CB_LIB)
 	install -Dm755 $(SH_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(SH_LIB)
 	install -Dm755 $(BF_LIB)         $(DESTDIR)$(LIBEXECDIR)/$(BF_LIB)
+	install -Dm755 $(IME_LIB)        $(DESTDIR)$(LIBEXECDIR)/$(IME_LIB)
 	install -Dm755 $(INJ_LIB)        $(DESTDIR)$(LIBEXECDIR)/$(INJ_LIB)
 	install -Dm755 $(PTT_DECODE)     $(DESTDIR)$(LIBEXECDIR)/$(PTT_DECODE)
 	for f in src/inject/*; do install -Dm644 "$$f" "$(DESTDIR)$(LIBEXECDIR)/inject/$${f##*/}"; done
@@ -126,7 +134,7 @@ install: all
 	install -Dm644 LICENSE           $(DESTDIR)$(DATADIR)/licenses/$(NAME)/LICENSE
 
 clean:
-	rm -rf build src/*.o $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
+	rm -rf build src/*.o $(SS_LIB) $(CB_LIB) $(SH_LIB) $(BF_LIB) $(IME_LIB) $(INJ_LIB) $(PTT_DECODE) $(SHOT_HELPER) $(SHOT_HELPER_DESKTOP) $(CMD)
 
 print-version:
 	@echo $(VERSION)
