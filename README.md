@@ -109,6 +109,10 @@
 
   在 niri、sway 上用 fcitx5 时，点进 QQ 输入框或切换输入法，提示浮窗、候选窗会先出现在窗口角落或上一次光标的位置，打出第一个字母后才跳到输入框。原因是 QQ 自带的 Chromium 144 要等合成器回复才发送光标位置，而这两个合成器只在输入法提交内容时才回复。修复后光标位置立即发送，和 Chromium 上游的修法相同。可以用 `QQ_IME_FIX_DISABLE=1` 关闭。
 
+- 深浅色跟随系统实时切换
+
+  用 Noctalia、matugen 等工具切换系统深浅色时，QQ 有时停在启动时的主题，要重启才变。原因是 QQ 自带的 Chromium 144 除了 xdg-desktop-portal 的 `color-scheme`，还会按 GTK 窗口背景色判断深浅，而写进 `gtk.css` 的配色只在 QQ 启动时读一次，旧颜色会把 portal 的结果盖掉。修复后以 portal 的设置为准，切换后立即生效；在 QQ 里自己指定的浅色 / 深色不受影响。可以用 `QQ_THEMESYNC_DISABLE=1` 关闭。
+
 >除此之外还有更多异常。详细的逆向分析和原理见由 Deepseek V4.1 Flash 和 Opus 5.5 排查生成的：[docs/原理详解.md](docs/原理详解.md)。
 
 ## 注意事项和兼容性

@@ -58,4 +58,10 @@ try {
     console.error('[qq-inject] 屏幕共享工具栏开窗尺寸修复加载失败:', error && error.stack || error);
 }
 
+try {
+    require('./themesync.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 深浅色跟随系统加载失败:', error && error.stack || error);
+}
+
 require(original);
