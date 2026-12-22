@@ -10,17 +10,21 @@ permissions:
 
 jobs:
   build:
-    name: build (${{ matrix.label }})
-    runs-on: ubuntu-latest
+    name: build (${{ matrix.label }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { label: debian12,    image: 'debian:12',        kind: deb }
-          - { label: ubuntu24.04, image: 'ubuntu:24.04',     kind: deb }
-          - { label: fedora43,    image: 'fedora:43',        kind: rpm }
-          - { label: archlinux,   image: 'archlinux:latest', kind: arch }
+          - { label: debian12,    image: 'debian:12',        kind: deb,  arch: amd64 }
+          - { label: ubuntu24.04, image: 'ubuntu:24.04',     kind: deb,  arch: amd64 }
+          - { label: fedora43,    image: 'fedora:43',        kind: rpm,  arch: amd64 }
+          - { label: archlinux,   image: 'archlinux:latest', kind: arch, arch: amd64 }
+          # archlinux 镜像没有 arm64 版，ARM 上的 Arch 用 AUR 包从源码编译
+          - { label: debian12,    image: 'debian:12',        kind: deb,  arch: arm64 }
+          - { label: ubuntu24.04, image: 'ubuntu:24.04',     kind: deb,  arch: arm64 }
+          - { label: fedora43,    image: 'fedora:43',        kind: rpm,  arch: arm64 }
     steps:
       - uses: actions/checkout@v7
 
@@ -42,7 +46,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: pkg-${{ matrix.label }}
+          name: pkg-${{ matrix.label }}-${{ matrix.arch }}
           path: dist/*
 
   release:

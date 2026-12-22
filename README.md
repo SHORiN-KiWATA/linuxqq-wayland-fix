@@ -150,6 +150,18 @@ QQ 本体需另外安装（[官方下载](https://im.qq.com/linuxqq/)）。
   sudo pacman -U ./linuxqq-wayland-fix-*.pkg.tar.zst              # Arch（需先装好 linuxqq）
   ```
 
+  arm64（aarch64）设备使用下面的包：
+
+  ```bash
+  sudo apt install ./linuxqq-wayland-fix_*debian12_arm64.deb     # Debian 12+
+  sudo apt install ./linuxqq-wayland-fix_*ubuntu24.04_arm64.deb  # Ubuntu 24.04+
+  sudo dnf install ./linuxqq-wayland-fix-*.fc43.aarch64.rpm        # Fedora 43+
+  ```
+
+  Releases 里没有 arm64 的 Arch 包，在 arm64 设备上使用 Arch Linux 时，请安装上面的 AUR 包，它会在本机从源码编译。
+
+  > 有几项修复是针对 x86_64 版 QQ 的机器码编写的，在 arm64 上不生效：输入法浮窗位置、显示器坐标不从 0 开始时共享屏幕的防闪退、niri 26.04 上的屏幕共享画面。详细的见 [arm64 上不生效的修复](docs/常见问题与排错.md#arm64-上不生效的修复)。
+
 - 源码
 
     依赖：C 编译器、make、pkg-config、wayland-scanner，以及 glib2（gio）、libX11、libwayland-client 的开发文件；libpulse、libpipewire-0.3 的开发文件（只用头文件，运行时不依赖）。
