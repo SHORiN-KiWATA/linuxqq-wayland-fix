@@ -5,10 +5,63 @@
 const original = process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
 delete process.env.QQ_WAYLAND_FIX_INJECT_MAIN;
 
+const off = name => !!process.env[name] && process.env[name] !== '0';
+
+if (!off('QQ_PTT_FIX_DISABLE')) {
+    try {
+        require('./ptt.cjs').install();
+    } catch (error) {
+        console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
+    }
+    if (!off('QQ_PTT_SEND_DISABLE')) {
+        try {
+            require('./pttsend.cjs').install();
+        } catch (error) {
+            console.error('[qq-inject] 语音发送功能加载失败:', error && error.stack || error);
+        }
+    }
+}
+
 try {
-    require('./ptt.cjs').install();
+    require('./flashcard.cjs').install();
 } catch (error) {
-    console.error('[qq-inject] 语音播放修复加载失败:', error && error.stack || error);
+    console.error('[qq-inject] 闪传卡片修复加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./filethumb.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 图片文件预览加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./linkcard.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 链接预览卡片加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./kickblock.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 群成员移出并拉黑菜单加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./winresize.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 内置浏览器窗口尺寸修复加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./sharebar.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 屏幕共享工具栏开窗尺寸修复加载失败:', error && error.stack || error);
+}
+
+try {
+    require('./themesync.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 深浅色跟随系统加载失败:', error && error.stack || error);
 }
 
 require(original);

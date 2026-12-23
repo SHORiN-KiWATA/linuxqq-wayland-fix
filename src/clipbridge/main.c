@@ -86,6 +86,7 @@ static int is_qq_main_on_wayland(void)
 /* ---------------- 与后台线程的通信 ---------------- */
 
 static int enabled;
+int cb_write_only;
 static int wake_pipe[2] = { -1, -1 };
 static atomic_int native;                  /* 后台线程就绪，拦截生效 */
 static atomic_ulong clipboard_atom;
@@ -305,22 +306,25 @@ __attribute__((constructor))
 static void init(void)
 {
     /* QQ_CLIPBOARD_FIX_DISABLE=1：不启用（排查问题用）；
-     * QQ_CLIPBOARD_FIX_FORCE=1：强制启用（任意进程 / KDE 上绕过自动禁用，仅供测试）。 */
+     * QQ_CLIPBOARD_FIX_FORCE=1：强制启用（KDE 上绕过自动禁用，仅供测试）。 */
     const char *off = getenv("QQ_CLIPBOARD_FIX_DISABLE");
     if ((off && *off && strcmp(off, "0")) || !getenv("WAYLAND_DISPLAY") || !getenv("DISPLAY"))
+        return;
+    /* 只在 QQ 主进程启用：zygote 等 --type= 子进程必须保持单线程，多出的后台线程会让
+     * Chromium 启动检查直接崩溃。QQ_CLIPBOARD_FIX_FORCE 也不能绕过这个判断。 */
+    if (!is_qq_main_on_wayland())
         return;
     if (!getenv("QQ_CLIPBOARD_FIX_FORCE")) {
         /* KDE Plasma 自己会把 XWayland 的剪贴板与 Wayland 双向同步（KWin/Klipper），
          * QQ 的 X11 剪贴板本来就能互通，KDE 默认不启用。 */
+        /* 但闪传卡片等注入的 JS 仍需要写剪贴板：只写模式下不碰 X11，只开写入用的 socket。 */
         const char *de = getenv("XDG_CURRENT_DESKTOP");
         const char *kde = getenv("KDE_FULL_SESSION");
-        if ((de && strstr(de, "KDE")) || (kde && *kde))
-            return;
-        if (!is_qq_main_on_wayland())
-            return;
+        cb_write_only = (de && strstr(de, "KDE")) || (kde && *kde);
     }
     /* QQ 的剪贴板代码与后台线程并发使用 Xlib；必须在任何 Xlib 调用之前初始化线程支持。 */
-    XInitThreads();
+    if (!cb_write_only)
+        XInitThreads();
     if (pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK) < 0)
         return;
     pthread_t t;
