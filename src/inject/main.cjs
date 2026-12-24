@@ -47,6 +47,12 @@ try {
 }
 
 try {
+    require('./multiremove.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 会话列表多选移除加载失败:', error && error.stack || error);
+}
+
+try {
     require('./winresize.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 内置浏览器窗口尺寸修复加载失败:', error && error.stack || error);
