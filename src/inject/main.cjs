@@ -47,6 +47,12 @@ try {
 }
 
 try {
+    require('./hovertime.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 悬停显示发送时间加载失败:', error && error.stack || error);
+}
+
+try {
     require('./multiremove.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 会话列表多选移除加载失败:', error && error.stack || error);
