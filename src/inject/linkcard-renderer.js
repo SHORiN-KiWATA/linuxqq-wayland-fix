@@ -27,10 +27,14 @@
     const MAX_DATA = 1000;          // 记住的链接数（超过删最早的）
     const IMG_WAIT = 5000;          // 等图片加载最多这么久
     const DBLCLICK_MS = 250;        // 单击后等这么久没有第二下才打开（双击是在选词）
+    const MENU = '.aio-right-click-menu, .q-context-menu';
+    const MENU_ITEM = '.q-context-menu-item';
+    const MENU_TEXT = '.q-context-menu-item__text';
     const data = new Map();         // url -> 'pending' | null（没有卡片）| {…}
     const sizes = new Map();        // 图片地址 -> 'loading' | 'error' | {w, h}
     const queue = [];               // 待请求的 url
     const opens = [];               // 要用浏览器打开的 url，主进程下次轮询时取走
+    let contextLink = null;         // 最近一次右键的聊天链接
     const visible = new WeakSet();  // 出现在屏幕上的气泡
     const watched = new WeakSet();
     const boxes = new WeakMap();    // 气泡 -> {key, shown, box}
@@ -55,7 +59,7 @@
             if (a.closest('.reply-element')) continue;
             let u = (a.textContent || '').trim();
             // QQ 也把不带协议的「github.com/xxx」「www.bilibili.com」识别成链接，补上 https://
-            if (/^([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)(:\d+)?([/?#]\S*)?$/i.test(u)) u = 'https://' + u;
+            if (/^(?:[\p{L}\p{N}_-]+\.)+[\p{L}\p{N}_-]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(u)) u = 'https://' + u;
             if (!/^https?:\/\/[^\s]+$/i.test(u) || /^https?:\/\/qfile\.qq\.com\/q\//i.test(u)) continue;
             try { u = new URL(u).href; } catch { continue; }
             if (!out.includes(u)) out.push(u);
@@ -113,6 +117,71 @@
         el.src = src;
         return el;
     }
+
+    function linkFromTarget(target) {
+        if (!(target instanceof Element)) return null;
+        const link = target.closest('.text-element .text-link');
+        const textElement = target.closest('.text-element');
+        const source = link || textElement;
+        if (!source || source.closest('.reply-element')) return null;
+        const match = (source.textContent || '').match(
+            /(?:https?:\/\/[^\s<>"']+|(?:[\p{L}\p{N}_-]+\.)+[\p{L}\p{N}_-]{2,}(?::\d+)?(?:[/?#][^\s<>"']*)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#][^\s<>"']*)?|\[[0-9a-f:]+\](?::\d+)?(?:[/?#][^\s<>"']*)?)/iu);
+        if (!match) return null;
+        let url = match[0].replace(/[.,，。!?！？)\]}]+$/, '');
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+        try { return new URL(url).href; } catch { return null; }
+    }
+
+    function closeContextMenu() {
+        try { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch {}
+    }
+
+    function addBrowserItem(menu) {
+        if (!contextLink || Date.now() - contextLink.time > 2000 || menu.querySelector('[data-qqfix-open-browser]')) return;
+        const items = [...menu.querySelectorAll(MENU_ITEM)];
+        if (!items.length) return;
+        const item = items[0].cloneNode(true);
+        item.removeAttribute('id');
+        item.dataset.qqfixOpenBrowser = '';
+        const label = item.querySelector(MENU_TEXT);
+        if (label) label.textContent = '用浏览器打开';
+        const icon = item.querySelector('use');
+        if (icon) {
+            const href = '/_upper_/resource/icons/browser_24.svg#browser_24';
+            icon.setAttribute('href', href);
+            icon.setAttribute('xlink:href', href);
+        }
+        item.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const request = contextLink;
+            contextLink = null;
+            closeContextMenu();
+            if (request && Date.now() - request.time <= 5000) opens.push(request.url);
+        }, true);
+        const copyItem = items.find(entry =>
+            (entry.querySelector(MENU_TEXT)?.textContent || entry.textContent || '').trim() === '复制');
+        (copyItem || items[0]).after(item);
+    }
+
+    function rememberContextLink(event) {
+        if (event.target instanceof Element && event.target.closest(MENU)) return;
+        const url = linkFromTarget(event.target);
+        contextLink = url ? { url, time: Date.now() } : null;
+    }
+    document.addEventListener('contextmenu', rememberContextLink, true);
+
+    const menuObserver = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+            if (node instanceof Element) {
+                if (node.matches(MENU)) addBrowserItem(node);
+                node.querySelectorAll(MENU).forEach(addBrowserItem);
+                const menu = node.closest(MENU);
+                if (menu) addBrowserItem(menu);
+            }
+        }
+    });
+    menuObserver.observe(document.documentElement, { childList: true, subtree: true });
 
     // 点卡片任何地方都用系统浏览器打开。按下后拖动过（在选文字）不算；双击（选词）不算，
     // 所以单击后等一下，没有第二下才打开
@@ -315,6 +384,8 @@ ${BUBBLE}[data-qqfix-lc] .link-info{display:none!important}
     // 撤掉本脚本的一切（开发时重新注入前调用；正常运行用不到）
     window.__qqfixLinkCardStop = () => {
         mo.disconnect();
+        menuObserver.disconnect();
+        document.removeEventListener('contextmenu', rememberContextLink, true);
         io.disconnect();
         style.remove();
         for (const b of document.querySelectorAll('[data-qqfix-lc]')) drop(b);
