@@ -92,7 +92,9 @@
             pending.set(id, request);
             queue.push({ id, text: request.text });
         }, true);
-        items[0].before(item);
+        const copyItem = items.find(entry =>
+            (entry.querySelector(TEXT)?.textContent || entry.textContent || '').trim() === '复制');
+        (copyItem || items[0]).after(item);
     }
 
     window.__qqfixTranslatePoll = () => queue.splice(0, queue.length);
