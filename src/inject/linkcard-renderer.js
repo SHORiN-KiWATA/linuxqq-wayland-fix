@@ -123,7 +123,7 @@
         const link = target.closest('.text-element .text-link');
         if (!link || link.closest('.reply-element')) return null;
         let url = (link.textContent || '').trim();
-        if (/^([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)(:\d+)?([/?#]\S*)?$/i.test(url)) url = 'https://' + url;
+        if (/^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])(?::\d+)?(?:[/?#]\S*)?$/i.test(url)) url = 'https://' + url;
         if (!/^https?:\/\/[^\s]+$/i.test(url)) return null;
         try { return new URL(url).href; } catch { return null; }
     }
