@@ -29,6 +29,11 @@
 // 查看器是聊天窗口给主进程发一条 BusinessApi/openMediaViewer 打开的（实测 QQ 3.2.36，
 // 双击下载后的图片文件时就是这条，subType 是 file），这里照着发，原图路径填缩略图。
 // 前后翻页不用管：查看器会回头找聊天窗口要相邻的图片，那部分还是 QQ 自己处理。
+//
+// 下载过、后来本地文件被删掉或移走的图片：QQ 仍画成它自己的预览，双击时一边开查看器一边重新下载。
+// 这里让它和没下载的一样：双击只用缩略图打开查看器，要下载点 QQ 放在卡片旁边的下载按钮
+// （.file-status__btn）。文件在不在用 appimg:// 的 HEAD 请求看（只读本地磁盘，几毫秒），鼠标移到卡片上
+// 和按下时各看一次；文件还在的不碰，照旧由 QQ 打开原图。标记是 data-qqfix-gone 属性，值是缩略图路径。
 (() => {
     if (window.__qqfixFileThumb) return;
     window.__qqfixFileThumb = true;
@@ -138,6 +143,25 @@
         el.style.removeProperty('--qqfix-h');
     }
 
+    // QQ 自己的预览（.msg-preview）：看本地文件还在不在，不在就打上标记，双击时由这里打开查看器
+    function checkGone(el) {
+        let o = owners.get(el);
+        if (!o || o.c.isUnmounted) {
+            o = findOwner(el);
+            if (!o) return;
+            owners.set(el, o);
+        }
+        const me = o.c.props.msgElement, path = me && me.fileElement && me.fileElement.filePath, thumb = thumbOf(me);
+        if (el.dataset.qqfixGone !== thumb) delete el.dataset.qqfixGone;   // 节点被复用给了别的消息
+        if (!path || !thumb) return;
+        if (!sizes.has(thumb)) probe(thumb);   // 打开查看器时要缩略图的尺寸；读不出来就不拦
+        fetch('appimg://' + encodeURI(path), { method: 'HEAD' }).then(() => false, () => true).then(gone => {
+            const now = !o.c.isUnmounted && o.c.props.msgElement;
+            if (!now || now.elementId !== me.elementId || !el.classList.contains('msg-preview')) return;
+            if (gone) el.dataset.qqfixGone = thumb; else delete el.dataset.qqfixGone;
+        });
+    }
+
     // 长边 324，短边按比例，不小于 130×140（太细长的图裁一点）
     function box(r) {
         let w = r >= 1 ? MAX : MAX * r, h = r >= 1 ? MAX / r : MAX;
@@ -146,6 +170,7 @@
 
     function update(el) {
         if (!el.classList.contains('normal-file')) return off(el);   // 已经是 QQ 自己的预览
+        delete el.dataset.qqfixGone;
         let o = owners.get(el);
         if (!o || o.c.isUnmounted) {
             o = findOwner(el);
@@ -184,7 +209,7 @@
 
     // 这张卡片的 openMediaViewer 参数；凑不齐（消息对不上、缩略图尺寸还没读到、没有发消息的通道）就是 null
     function viewerPayload(el) {
-        const ipc = window.ipcImpl, thumb = el.dataset.qqfixPic, o = owners.get(el);
+        const ipc = window.ipcImpl, thumb = el.dataset.qqfixPic || el.dataset.qqfixGone, o = owners.get(el);
         if (!ipc || typeof ipc.send !== 'function' || !window.webContentId || !thumb || !o || o.c.isUnmounted || !o.rec) return null;
         const me = o.c.props.msgElement, fe = me && me.fileElement, rec = o.rec, d = dims.get(thumb);
         if (!fe || !me.elementId || !rec.msgId || !d || !d[0] || !d[1] || thumbOf(me) !== thumb) return null;
@@ -242,12 +267,20 @@
     }, true);
     document.addEventListener('dblclick', e => {
         if (e.button !== 0 || !(e.target instanceof Element) || e.target.closest('.file-icon')) return;
-        const el = e.target.closest(SELECTOR + '[data-qqfix-pic]');
+        const el = e.target.closest(`${SELECTOR}[data-qqfix-pic],${SELECTOR}[data-qqfix-gone]`);
         if (!el || !viewerPayload(el)) return;
         e.stopPropagation();
         e.preventDefault();
         try { openViewer(el); } catch (error) { console.warn('[qq-filethumb]', error); }
     }, true);
+
+    // 双击之前鼠标总要先移上来、按下去，趁这时看本地文件还在不在（可能是卡片画出来之后才删的）
+    for (const type of ['pointerover', 'pointerdown'])
+        document.addEventListener(type, e => {
+            const el = e.target instanceof Element && e.target.closest(SELECTOR + '.msg-preview');
+            if (!el || (type === 'pointerover' && e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) return;
+            try { checkGone(el); } catch (error) { console.warn('[qq-filethumb]', error); }
+        }, true);
 
     const style = document.createElement('style');
     style.textContent = `
