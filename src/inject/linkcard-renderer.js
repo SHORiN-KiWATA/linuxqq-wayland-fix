@@ -59,7 +59,7 @@
             if (a.closest('.reply-element')) continue;
             let u = (a.textContent || '').trim();
             // QQ 也把不带协议的「github.com/xxx」「www.bilibili.com」识别成链接，补上 https://
-            if (/^([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)(:\d+)?([/?#]\S*)?$/i.test(u)) u = 'https://' + u;
+            if (/^(?:[\p{L}\p{N}_-]+\.)+[\p{L}\p{N}_-]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(u)) u = 'https://' + u;
             if (!/^https?:\/\/[^\s]+$/i.test(u) || /^https?:\/\/qfile\.qq\.com\/q\//i.test(u)) continue;
             try { u = new URL(u).href; } catch { continue; }
             if (!out.includes(u)) out.push(u);
@@ -125,7 +125,7 @@
         const source = link || textElement;
         if (!source || source.closest('.reply-element')) return null;
         const match = (source.textContent || '').match(
-            /(?:https?:\/\/[^\s<>\"']+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s<>\"']*)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#][^\s<>\"']*)?|\[[0-9a-f:]+\](?::\d+)?(?:[/?#][^\s<>\"']*)?)/i);
+            /(?:https?:\/\/[^\s<>"']+|(?:[\p{L}\p{N}_-]+\.)+[\p{L}\p{N}_-]{2,}(?::\d+)?(?:[/?#][^\s<>"']*)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#][^\s<>"']*)?|\[[0-9a-f:]+\](?::\d+)?(?:[/?#][^\s<>"']*)?)/iu);
         if (!match) return null;
         let url = match[0].replace(/[.,，。!?！？)\]}]+$/, '');
         if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
