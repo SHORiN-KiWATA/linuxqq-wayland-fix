@@ -121,10 +121,14 @@
     function linkFromTarget(target) {
         if (!(target instanceof Element)) return null;
         const link = target.closest('.text-element .text-link');
-        if (!link || link.closest('.reply-element')) return null;
-        let url = (link.textContent || '').trim();
-        if (/^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])(?::\d+)?(?:[/?#]\S*)?$/i.test(url)) url = 'https://' + url;
-        if (!/^https?:\/\/[^\s]+$/i.test(url)) return null;
+        const textElement = target.closest('.text-element');
+        const source = link || textElement;
+        if (!source || source.closest('.reply-element')) return null;
+        const match = (source.textContent || '').match(
+            /(?:https?:\/\/[^\s<>\"']+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s<>\"']*)?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#][^\s<>\"']*)?|\[[0-9a-f:]+\](?::\d+)?(?:[/?#][^\s<>\"']*)?)/i);
+        if (!match) return null;
+        let url = match[0].replace(/[.,，。!?！？)\]}]+$/, '');
+        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
         try { return new URL(url).href; } catch { return null; }
     }
 
