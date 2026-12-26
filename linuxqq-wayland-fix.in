@@ -7,6 +7,9 @@
 #   linuxqq-wayland-fix --version
 #   linuxqq-wayland-fix install          覆盖原生 QQ 快捷方式（原来的「QQ」改为启动修复版，隐藏「QQ（Wayland修复版）」）
 #   linuxqq-wayland-fix uninstall        取消覆盖，恢复原生 QQ 快捷方式
+#   linuxqq-wayland-fix update-block     屏蔽 QQ 热更新域名（需要 root）
+#   linuxqq-wayland-fix update-unblock   解除 QQ 热更新域名屏蔽（需要 root）
+#   linuxqq-wayland-fix update-status    查看 QQ 热更新域名屏蔽状态
 #
 # 环境变量：
 #   QQ_WAYLAND_FIX_QQ         QQ 的启动命令（默认先找 PATH 里的 linuxqq，再找 /opt/QQ/qq）
@@ -62,6 +65,74 @@ QQ_DESKTOP_IDS=(qq.desktop linuxqq.desktop)
 FIX_DESKTOP_ID=linuxqq-wayland-fix.desktop
 DESKTOP_MARK=X-LinuxQQ-Wayland-Fix
 DESKTOP_BACKUP=.linuxqq-wayland-fix.bak
+QQ_UPDATE_HOST=qqpatch.gtimg.cn
+QQ_UPDATE_HOSTS_FILE="${QQ_WAYLAND_FIX_HOSTS_FILE:-/etc/hosts}"
+QQ_UPDATE_HOSTS_MARK="# linuxqq-wayland-fix: block QQ updates"
+
+# 只在 /etc/hosts 里维护本项目自己加的那一行。不会改动其他 gtimg.cn 规则，
+# 也不会删除用户手工添加的同一域名规则。
+update_block_status() {
+    local line
+    line=$(grep -E "^[[:space:]]*(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+$QQ_UPDATE_HOST([[:space:]]|$)" "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null | head -1 || true)
+    if [[ -n "$line" ]]; then
+        if [[ "$line" == *"$QQ_UPDATE_HOSTS_MARK"* ]]; then
+            echo "QQ 热更新：已由 linuxqq-wayland-fix 屏蔽（$QQ_UPDATE_HOSTS_FILE）"
+        else
+            echo "QQ 热更新：已被现有 hosts 规则屏蔽（$QQ_UPDATE_HOSTS_FILE）"
+        fi
+        return 0
+    fi
+    echo "QQ 热更新：未屏蔽（$QQ_UPDATE_HOSTS_FILE）"
+}
+
+update_block() {
+    local tmp
+    if [[ ! -w "$QQ_UPDATE_HOSTS_FILE" ]]; then
+        echo "无法写入 $QQ_UPDATE_HOSTS_FILE，请用 sudo 重新运行：sudo linuxqq-wayland-fix update-block" >&2
+        return 1
+    fi
+    if grep -Eq "^[[:space:]]*(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+$QQ_UPDATE_HOST([[:space:]]|$)" "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null; then
+        update_block_status
+        return 0
+    fi
+    tmp=$(mktemp "${QQ_UPDATE_HOSTS_FILE}.XXXXXX") || return 1
+    if ! cat "$QQ_UPDATE_HOSTS_FILE" >"$tmp" || ! printf '\n0.0.0.0 %s %s\n' "$QQ_UPDATE_HOST" "$QQ_UPDATE_HOSTS_MARK" >>"$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! chmod --reference="$QQ_UPDATE_HOSTS_FILE" "$tmp" 2>/dev/null || ! chown --reference="$QQ_UPDATE_HOSTS_FILE" "$tmp" 2>/dev/null || ! mv -f "$tmp" "$QQ_UPDATE_HOSTS_FILE"; then
+        rm -f "$tmp"
+        echo "无法更新 $QQ_UPDATE_HOSTS_FILE" >&2
+        return 1
+    fi
+    echo "已屏蔽 QQ 热更新域名：$QQ_UPDATE_HOST"
+}
+
+update_unblock() {
+    local tmp
+    if [[ ! -w "$QQ_UPDATE_HOSTS_FILE" ]]; then
+        echo "无法写入 $QQ_UPDATE_HOSTS_FILE，请用 sudo 重新运行：sudo linuxqq-wayland-fix update-unblock" >&2
+        return 1
+    fi
+    if ! grep -Fq "$QQ_UPDATE_HOSTS_MARK" "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null; then
+        echo "没有找到 linuxqq-wayland-fix 添加的 QQ 热更新屏蔽规则"
+        return 0
+    fi
+    tmp=$(mktemp "${QQ_UPDATE_HOSTS_FILE}.XXXXXX") || return 1
+    grep -Fv "$QQ_UPDATE_HOSTS_MARK" "$QQ_UPDATE_HOSTS_FILE" >"$tmp"
+    local status=$?
+    if [[ $status -ne 0 && $status -ne 1 ]]; then
+        rm -f "$tmp"
+        return "$status"
+    fi
+    if ! chmod --reference="$QQ_UPDATE_HOSTS_FILE" "$tmp" 2>/dev/null || ! chown --reference="$QQ_UPDATE_HOSTS_FILE" "$tmp" 2>/dev/null || ! mv -f "$tmp" "$QQ_UPDATE_HOSTS_FILE"; then
+        rm -f "$tmp"
+        echo "无法更新 $QQ_UPDATE_HOSTS_FILE" >&2
+        return 1
+    fi
+    echo "已解除 QQ 热更新域名屏蔽"
+}
+
 
 # QQ 崩溃时 Bugly 把调用栈写进 crash_files/tomb_*.txt，但 linuxqq 启动脚本每次都会清空这个目录。
 # 启动前把它们复制到缓存目录保存，--doctor 会列出最近的几次。
@@ -805,6 +876,7 @@ doctor() {
     echo "linuxqq-wayland-fix $VERSION 自检"
     echo
     echo "[基础]"
+    update_block_status
     local qq; qq=$(find_qq)
     [[ -n "$qq" ]] && pass "QQ 启动方式: $qq" || bad "找不到 QQ（linuxqq、/opt/QQ/qq，或用户目录里启动 QQ AppImage 的快捷方式），可用 QQ_WAYLAND_FIX_QQ 指定"
     local qqinst; qqinst=$(qq_installed)
@@ -1181,6 +1253,9 @@ case "${1:-}" in
     --version) echo "linuxqq-wayland-fix $VERSION"; exit 0 ;;
     install) install_desktop; exit $? ;;
     uninstall) uninstall_desktop; exit $? ;;
+    update-block) update_block; exit $? ;;
+    update-unblock) update_unblock; exit $? ;;
+    update-status) update_block_status; exit $? ;;
     --help|-h) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 
