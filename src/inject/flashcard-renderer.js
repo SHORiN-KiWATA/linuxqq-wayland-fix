@@ -6,7 +6,7 @@
 //
 // 注意：
 //   - 缩略图 URL 带 Referer: app://... 会被服务端 400，<img> 必须 referrerpolicy=no-referrer。
-//   - 会话列表的消息预览、输入框里也会出现同样的文本，要跳过。
+//   - 会话列表的消息预览、输入框、引用框、合并转发卡片的预览里也会出现同样的文本，要跳过。
 //   - 消息列表的节点会被 Vue 复用给别的消息，每次扫描都要核对卡片还对不对得上。
 //   - 配色不依赖 QQ 的 CSS 变量名（会随版本变），按聊天区实际背景亮度切换浅色/深色。
 (() => {
@@ -14,10 +14,12 @@
     window.__qqFlashcard = true;
 
     const RE = /qfile\.qq\.com\/q\/([A-Za-z0-9_-]{1,64})/;
-    // 引用框：引用闪传消息时，新消息气泡里会带着被引用的链接，不能把整条新消息当成闪传
-    const REPLY_SEL = '.reply-element';
+    // 消息里转述别人消息的部分，里面的链接不是这条消息自己的：
+    //   引用框：引用闪传消息时，新消息气泡里会带着被引用的链接，不能把整条新消息当成闪传；
+    //   合并转发的卡片：「群聊的聊天记录」下面几行预览里有闪传的原文，点进去看到的那条才该画卡片
+    const QUOTE_SEL = '.reply-element,.forward-msg';
     const SKIP_SEL = '.recent-contact-item,.recent-contact,.viewport-list,.list-toggler,.two-col-layout__aside,' +
-        '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask,' + REPLY_SEL;
+        '.item__summary,[contenteditable],input,textarea,.qq-fc-card,.qq-fc-mask,' + QUOTE_SEL;
     const BUBBLE_SEL = '.msg-content-container';
     const HIDE_IF_REST_UNDER = 40;   // 气泡去掉链接后剩下的字数少于这个就隐藏原气泡
 
@@ -330,11 +332,11 @@
         for (const e of entries.values()) if (e.code === code) renderCard(e.card);
     }
 
-    // 气泡的文字，不算引用框里的
+    // 气泡的文字，不算引用框和合并转发卡片里的
     function ownText(el) {
-        if (!el.querySelector(REPLY_SEL)) return el.textContent || '';
+        if (!el.querySelector(QUOTE_SEL)) return el.textContent || '';
         const c = el.cloneNode(true);
-        c.querySelectorAll(REPLY_SEL).forEach(r => r.remove());
+        c.querySelectorAll(QUOTE_SEL).forEach(r => r.remove());
         return c.textContent || '';
     }
 
