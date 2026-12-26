@@ -34,6 +34,9 @@
 #   QQ_KICKBLOCK_DISABLE=1    关闭群成员右键「移出本群并拉黑」菜单项
 #   QQ_MULTIREMOVE_DISABLE=1  关闭会话列表右键「多选」（批量从消息列表中移除）
 #   QQ_HOVERTIME_DISABLE=1    关闭悬停消息时显示发送时间（QQ 自己的照旧：停在消息内容上满 1 秒才显示）
+#   QQ_TRANSLATE_DISABLE=1     关闭右键消息「翻译」
+#   QQ_TRANSLATE_TARGET        翻译目标语言代码（默认 zh-CN，例如 en、ja）
+#   QQ_TRANSLATE_FALLBACK=0    关闭微软必应失败后的 MyMemory 和 Google 公开备用接口
 #   QQ_WINRESIZE_DISABLE=1    关闭内置浏览器/频道窗口的子视图尺寸修复（排查问题用）
 #   QQ_SHAREBAR_DISABLE=1     关闭屏幕共享工具栏的开窗尺寸修复（工具栏照旧按收起态的尺寸开窗，位置偏右）
 #   QQ_THEMESYNC_DISABLE=1    关闭深浅色实时跟随系统的修复（切换系统主题后 QQ 可能停在启动时的深浅色）
@@ -516,6 +519,13 @@ hovertime_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
+# 聊天消息翻译：也走 inject/main.cjs。
+translate_enabled() {
+    [[ -z "${QQ_TRANSLATE_DISABLE:-}" || "${QQ_TRANSLATE_DISABLE}" == 0 ]] &&
+        [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" && -r "$LIBDIR/inject/translate.cjs" &&
+            -r "$LIBDIR/inject/translate-renderer.js" ]]
+}
+
 # 内置浏览器窗口子视图尺寸修复：也走 inject/main.cjs。
 winresize_enabled() {
     [[ -z "${QQ_WINRESIZE_DISABLE:-}" || "${QQ_WINRESIZE_DISABLE}" == 0 ]] &&
@@ -534,7 +544,11 @@ themesync_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
-inject_enabled() { ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled || kickblock_enabled || multiremove_enabled || hovertime_enabled || winresize_enabled || sharebar_enabled || themesync_enabled; }
+inject_enabled() {
+    ptt_enabled || flashcard_enabled || filethumb_enabled || votepk_enabled || linkcard_enabled ||
+        kickblock_enabled || multiremove_enabled || hovertime_enabled || translate_enabled || winresize_enabled ||
+        sharebar_enabled || themesync_enabled
+}
 
 clipboard_state() {
     if clipboard_auto_disabled; then
@@ -916,6 +930,11 @@ doctor() {
         pass "悬停显示发送时间: 已启用"
     elif [[ -n "${QQ_HOVERTIME_DISABLE:-}" && "${QQ_HOVERTIME_DISABLE}" != 0 ]]; then
         note "悬停显示发送时间: 已由 QQ_HOVERTIME_DISABLE 关闭"
+    fi
+    if translate_enabled; then
+        pass "聊天消息翻译: 已启用（目标语言: ${QQ_TRANSLATE_TARGET:-zh-CN}）"
+    elif [[ -n "${QQ_TRANSLATE_DISABLE:-}" && "${QQ_TRANSLATE_DISABLE}" != 0 ]]; then
+        note "聊天消息翻译: 已由 QQ_TRANSLATE_DISABLE 关闭"
     fi
     if winresize_enabled; then
         pass "内置浏览器窗口尺寸: 已启用"
