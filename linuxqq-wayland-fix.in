@@ -39,6 +39,7 @@
 #   QQ_HOVERTIME_DISABLE=1    关闭悬停消息时显示发送时间（QQ 自己的照旧：停在消息内容上满 1 秒才显示）
 #   QQ_WINRESIZE_DISABLE=1    关闭内置浏览器/频道窗口的子视图尺寸修复（排查问题用）
 #   QQ_SHAREBAR_DISABLE=1     关闭屏幕共享工具栏的开窗尺寸修复（工具栏照旧按收起态的尺寸开窗，位置偏右）
+#   QQ_PROFILECARD_FIX_DISABLE=1  关闭资料卡弹出位置修复（资料卡照旧是普通窗口，由合成器摆放）
 #   QQ_THEMESYNC_DISABLE=1    关闭深浅色实时跟随系统的修复（切换系统主题后 QQ 可能停在启动时的深浅色）
 #   QQ_LINKCARD_FETCH         链接卡片的数据由谁抓：known（默认，内置名单里的大站本机抓，其余交给腾讯的解析服务）|
 #                             all（所有公网站点都本机抓，发链接的人能借此拿到你的 IP）| tencent（只用腾讯的，本机不访问链接）
@@ -54,6 +55,7 @@ CLIPBOARD_LIB="$LIBDIR/libqq-clipbridge.so"
 SCREENSHOT_LIB="$LIBDIR/libqq-screenshot.so"
 BORDERFIX_LIB="$LIBDIR/libqq-borderfix.so"
 IME_LIB="$LIBDIR/libqq-ime.so"
+POPUP_LIB="$LIBDIR/libqq-popup.so"
 INJECT_LIB="$LIBDIR/libqq-inject.so"
 INJECT_ENTRY="$LIBDIR/inject/main.cjs"
 LOG="${QQ_WAYLAND_FIX_LOG:-${XDG_RUNTIME_DIR:-/tmp}/linuxqq-wayland-fix.log}"
@@ -620,13 +622,19 @@ sharebar_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
+# 资料卡弹出位置：libqq-popup.so 和 inject/main.cjs 配合，缺一个都不生效。
+profilecard_enabled() {
+    [[ -z "${QQ_PROFILECARD_FIX_DISABLE:-}" || "${QQ_PROFILECARD_FIX_DISABLE}" == 0 ]] &&
+        [[ -r "$POPUP_LIB" && -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
+}
+
 # 深浅色跟随系统实时切换：也走 inject/main.cjs。
 themesync_enabled() {
     [[ -z "${QQ_THEMESYNC_DISABLE:-}" || "${QQ_THEMESYNC_DISABLE}" == 0 ]] &&
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
-inject_enabled() { ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled || kickblock_enabled || multiremove_enabled || hovertime_enabled || winresize_enabled || sharebar_enabled || themesync_enabled; }
+inject_enabled() { ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled || kickblock_enabled || multiremove_enabled || hovertime_enabled || winresize_enabled || sharebar_enabled || profilecard_enabled || themesync_enabled; }
 
 clipboard_state() {
     if clipboard_auto_disabled; then
@@ -1025,6 +1033,13 @@ doctor() {
     elif [[ -n "${QQ_SHAREBAR_DISABLE:-}" && "${QQ_SHAREBAR_DISABLE}" != 0 ]]; then
         note "屏幕共享工具栏开窗尺寸: 已由 QQ_SHAREBAR_DISABLE 关闭"
     fi
+    if profilecard_enabled; then
+        pass "资料卡弹出位置: 已启用（$POPUP_LIB）"
+    elif [[ -n "${QQ_PROFILECARD_FIX_DISABLE:-}" && "${QQ_PROFILECARD_FIX_DISABLE}" != 0 ]]; then
+        note "资料卡弹出位置: 已由 QQ_PROFILECARD_FIX_DISABLE 关闭"
+    elif [[ ! -r "$POPUP_LIB" ]]; then
+        note "资料卡弹出位置: 找不到 $POPUP_LIB，未启用"
+    fi
     if themesync_enabled; then
         pass "深浅色跟随系统: 已启用"
     elif [[ -n "${QQ_THEMESYNC_DISABLE:-}" && "${QQ_THEMESYNC_DISABLE}" != 0 ]]; then
@@ -1307,8 +1322,9 @@ fi
 export QQ_WAYLAND_FIX_VIDEO_PLAYER="$(video_player_mode)"
 
 preload=""
-for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$IME_LIB" "$INJECT_LIB"; do
+for lib in "$SCREENSHARE_LIB" "$CLIPBOARD_LIB" "$SCREENSHOT_LIB" "$BORDERFIX_LIB" "$IME_LIB" "$POPUP_LIB" "$INJECT_LIB"; do
     [[ "$lib" == "$CLIPBOARD_LIB" ]] && clipboard_auto_disabled && ! flashcard_enabled && continue
+    [[ "$lib" == "$POPUP_LIB" ]] && ! profilecard_enabled && continue
     [[ "$lib" == "$INJECT_LIB" ]] && ! inject_enabled && continue
     [[ -r "$lib" ]] && preload="${preload:+$preload:}$lib"
 done

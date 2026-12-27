@@ -193,7 +193,8 @@ stdenv.mkDerivation (finalAttrs: {
       libqq-wl-portal.so（屏幕共享与共享设备音频）、libqq-clipbridge.so
       （X11 与 Wayland 剪贴板双向桥接）、libqq-screenshot.so（截图防闪退）、
       libqq-borderfix.so（共享时隐藏全屏边框窗口）、
-      libqq-ime.so（输入法浮窗位置）。
+      libqq-ime.so（输入法浮窗位置）、
+      libqq-popup.so（资料卡弹出位置）。
       从应用菜单的「QQ（Wayland修复版）」启动，或用 linuxqq-wayland-fix --doctor 自检。
     '';
     homepage = "https://github.com/SHORiN-KiWATA/linuxqq-wayland-fix";
