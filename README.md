@@ -117,6 +117,10 @@
 
   共享屏幕时的工具栏（标题「屏幕共享」的小窗口）在 niri 等合成器上开出来的位置偏右几百像素：QQ 先按收起态的小尺寸把它显示出来，再改成完整尺寸，而合成器只按开窗那一刻的尺寸定一次位置。修复后工具栏第一次显示就是完整尺寸，默认居中、按窗口规则定位都不再偏。可以用 `QQ_SHAREBAR_DISABLE=1` 关闭。
 
+- 资料卡弹出位置
+
+  在 Wayland 下点头像、群名时，资料卡会出现在屏幕中央，有的桌面上还会被 QQ 主窗口盖住。原因是资料卡是一个独立窗口，而 Wayland 不让普通窗口自己决定位置和层级。修复后资料卡是贴着主窗口的弹出层，出现在点击的地方，总在主窗口上面，点别处照常收起。可以用 `QQ_PROFILECARD_FIX_DISABLE=1` 关闭。
+
 - 输入法浮窗位置
 
   在 niri、sway 上用 fcitx5 时，点进 QQ 输入框或切换输入法，提示浮窗、候选窗会先出现在窗口角落或上一次光标的位置，打出第一个字母后才跳到输入框。原因是 QQ 自带的 Chromium 144 要等合成器回复才发送光标位置，而这两个合成器只在输入法提交内容时才回复。修复后光标位置立即发送，和 Chromium 上游的修法相同。可以用 `QQ_IME_FIX_DISABLE=1` 关闭。
@@ -250,6 +254,20 @@ QQ 本体需另外安装（[官方下载](https://im.qq.com/linuxqq/)）。
 ```
 linuxqq-wayland-fix --doctor
 ```
+
+QQ 会在后台自己热更新。想暂时停在当前版本，可以在 `/etc/hosts` 里屏蔽它的热更新域名，需要 root 权限：
+
+```bash
+sudo linuxqq-wayland-fix update-block     # 屏蔽
+linuxqq-wayland-fix update-status         # 查看状态
+sudo linuxqq-wayland-fix update-unblock   # 恢复
+```
+
+只屏蔽 `qqpatch.gtimg.cn`（IPv4 和 IPv6 各一行），不影响 `gtimg.cn` 下的其他域名，也不修改 `~/.config/QQ`。注意：
+
+- QQ 的主题背景图也放在这个域名上，屏蔽期间没加载过的主题图片会显示不出来；
+- 屏蔽之前已经下载好的更新，下次启动 QQ 时仍会装上；
+- 用包管理器更新 QQ 不受影响；QQ 以后换了更新域名，这条规则就不起作用了。
 
 想让应用菜单里原来的「QQ」直接启动修复版，可以覆盖原生 QQ 快捷方式（「QQ（Wayland修复版）」会同时隐藏）：
 

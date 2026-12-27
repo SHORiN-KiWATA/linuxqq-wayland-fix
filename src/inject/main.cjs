@@ -77,6 +77,12 @@ try {
 }
 
 try {
+    require('./profilecard.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 资料卡弹出位置修复加载失败:', error && error.stack || error);
+}
+
+try {
     require('./themesync.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 深浅色跟随系统加载失败:', error && error.stack || error);
