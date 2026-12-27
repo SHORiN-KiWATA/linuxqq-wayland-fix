@@ -36,7 +36,7 @@
 #   QQ_HOVERTIME_DISABLE=1    关闭悬停消息时显示发送时间（QQ 自己的照旧：停在消息内容上满 1 秒才显示）
 #   QQ_TRANSLATE_DISABLE=1     关闭右键消息「翻译」
 #   QQ_TRANSLATE_TARGET        翻译目标语言代码（默认 zh-CN，例如 en、ja）
-#   QQ_TRANSLATE_FALLBACK=0    关闭微软必应失败后的 MyMemory 和 Google 公开备用接口
+#   QQ_TRANSLATE_FALLBACK=1    微软必应失败时改用 MyMemory（会长期保存收到的文字）和 Google（默认不用）
 #   QQ_WINRESIZE_DISABLE=1    关闭内置浏览器/频道窗口的子视图尺寸修复（排查问题用）
 #   QQ_SHAREBAR_DISABLE=1     关闭屏幕共享工具栏的开窗尺寸修复（工具栏照旧按收起态的尺寸开窗，位置偏右）
 #   QQ_THEMESYNC_DISABLE=1    关闭深浅色实时跟随系统的修复（切换系统主题后 QQ 可能停在启动时的深浅色）

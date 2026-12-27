@@ -1,6 +1,6 @@
 // 聊天消息翻译（主进程部分）：聊天窗口加载时注入 translate-renderer.js。
 // 使用微软必应翻译网页接口，不需要 API 密钥。目标语言可由 QQ_TRANSLATE_TARGET 指定。
-// 只有点了「翻译」的那一条消息会发出去。
+// 只有点了「翻译」的那一条消息会发出去。QQ_TRANSLATE_FALLBACK=1 才会在必应失败时改发给别家。
 'use strict';
 
 const { app, BrowserWindow, net } = require('electron');
@@ -216,7 +216,7 @@ const SERVICES = [['微软必应', translateBing], ['MyMemory', translateMyMemor
 // 返回 { text, service }。service 给界面显示译文来自哪一家
 async function translate(text) {
     const target = targetLanguage();
-    const services = process.env.QQ_TRANSLATE_FALLBACK === '0' ? SERVICES.slice(0, 1) : SERVICES;
+    const services = process.env.QQ_TRANSLATE_FALLBACK === '1' ? SERVICES : SERVICES.slice(0, 1);
     let first;
     for (const [service, run] of services) {
         try {
