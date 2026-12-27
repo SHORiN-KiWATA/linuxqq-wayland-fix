@@ -23,6 +23,12 @@ if (!off('QQ_PTT_FIX_DISABLE')) {
 }
 
 try {
+    require('./hotupdate.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 屏蔽热更新加载失败:', error && error.stack || error);
+}
+
+try {
     require('./flashcard.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 闪传卡片修复加载失败:', error && error.stack || error);
