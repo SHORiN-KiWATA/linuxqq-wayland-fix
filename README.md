@@ -247,15 +247,19 @@ QQ 本体需另外安装（[官方下载](https://im.qq.com/linuxqq/)）。
 linuxqq-wayland-fix --doctor
 ```
 
-如果需要暂时停留在当前 QQ 版本，可以精确屏蔽 QQ 的热更新域名。这个操作修改 `/etc/hosts`，需要 root 权限：
+QQ 会在后台自己热更新。想暂时停在当前版本，可以在 `/etc/hosts` 里屏蔽它的热更新域名，需要 root 权限：
 
 ```bash
-sudo linuxqq-wayland-fix update-block
-linuxqq-wayland-fix update-status
-sudo linuxqq-wayland-fix update-unblock
+sudo linuxqq-wayland-fix update-block     # 屏蔽
+linuxqq-wayland-fix update-status         # 查看状态
+sudo linuxqq-wayland-fix update-unblock   # 恢复
 ```
 
-只会屏蔽 `qqpatch.gtimg.cn`，不会屏蔽整个 `gtimg.cn`，也不会修改 `~/.config/QQ`。QQ 更新域名变化后需要重新调整这条规则。
+只屏蔽 `qqpatch.gtimg.cn`（IPv4 和 IPv6 各一行），不影响 `gtimg.cn` 下的其他域名，也不修改 `~/.config/QQ`。注意：
+
+- QQ 的主题背景图也放在这个域名上，屏蔽期间没加载过的主题图片会显示不出来；
+- 屏蔽之前已经下载好的更新，下次启动 QQ 时仍会装上；
+- 用包管理器更新 QQ 不受影响；QQ 以后换了更新域名，这条规则就不起作用了。
 
 想让应用菜单里原来的「QQ」直接启动修复版，可以覆盖原生 QQ 快捷方式（「QQ（Wayland修复版）」会同时隐藏）：
 
