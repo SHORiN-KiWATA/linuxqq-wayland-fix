@@ -107,7 +107,7 @@
 
 - 聊天消息翻译
 
-  右键文本聊天气泡，选择「翻译」，翻译结果会显示在消息下方，点击译文气泡可以关闭。默认翻译成简体中文，设置 `QQ_TRANSLATE_TARGET=en`、`ja` 等语言代码可以改变目标语言，设置 `QQ_TRANSLATE_DISABLE=1` 关闭。翻译请求通过 Electron 主进程的网络栈依次尝试微软必应、MyMemory 和 Google 公开接口，不需要 API 密钥。设置 `QQ_TRANSLATE_FALLBACK=0` 可以关闭 MyMemory 和 Google 备用接口。
+  右键文本聊天气泡，选择「翻译」，翻译结果会显示在消息下方，点击译文气泡可以关闭。默认翻译成简体中文，设置 `QQ_TRANSLATE_TARGET=en`、`ja` 等语言代码可以改变目标语言，设置 `QQ_TRANSLATE_DISABLE=1` 关闭。只有点了「翻译」的那条消息会发给翻译服务：先用微软必应，失败时依次改用 MyMemory（按它的条款会长期保存收到的文字）和 Google，都不需要 API 密钥。鼠标停在译文上可以看到是哪一家翻译的。设置 `QQ_TRANSLATE_FALLBACK=0` 只用必应。
 
 - 内置浏览器窗口尺寸
 

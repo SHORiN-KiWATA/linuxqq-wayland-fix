@@ -545,7 +545,7 @@ themesync_enabled() {
 }
 
 inject_enabled() {
-    ptt_enabled || flashcard_enabled || filethumb_enabled || votepk_enabled || linkcard_enabled ||
+    ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled ||
         kickblock_enabled || multiremove_enabled || hovertime_enabled || translate_enabled || winresize_enabled ||
         sharebar_enabled || themesync_enabled
 }
