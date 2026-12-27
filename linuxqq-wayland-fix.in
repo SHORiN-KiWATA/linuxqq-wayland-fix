@@ -7,6 +7,9 @@
 #   linuxqq-wayland-fix --version
 #   linuxqq-wayland-fix install          覆盖原生 QQ 快捷方式（原来的「QQ」改为启动修复版，隐藏「QQ（Wayland修复版）」）
 #   linuxqq-wayland-fix uninstall        取消覆盖，恢复原生 QQ 快捷方式
+#   linuxqq-wayland-fix update-block     屏蔽 QQ 热更新域名（需要 root）
+#   linuxqq-wayland-fix update-unblock   解除 QQ 热更新域名屏蔽（需要 root）
+#   linuxqq-wayland-fix update-status    查看 QQ 热更新域名屏蔽状态
 #
 # 环境变量：
 #   QQ_WAYLAND_FIX_QQ         QQ 的启动命令（默认先找 PATH 里的 linuxqq，再找 /opt/QQ/qq）
@@ -62,6 +65,95 @@ QQ_DESKTOP_IDS=(qq.desktop linuxqq.desktop)
 FIX_DESKTOP_ID=linuxqq-wayland-fix.desktop
 DESKTOP_MARK=X-LinuxQQ-Wayland-Fix
 DESKTOP_BACKUP=.linuxqq-wayland-fix.bak
+QQ_UPDATE_HOST=qqpatch.gtimg.cn
+QQ_UPDATE_HOSTS_FILE="${QQ_WAYLAND_FIX_HOSTS_FILE:-/etc/hosts}"
+QQ_UPDATE_HOSTS_MARK="# linuxqq-wayland-fix: block QQ updates"
+
+# 只在 /etc/hosts 里维护带本项目标记的行，不动用户自己写的规则。
+# IPv4、IPv6 都要挡：QQ 下载更新时会单独按 IPv6 查这个域名（dns.lookup family:6），hosts 里只有
+# 0.0.0.0 时这次查询会落到 DNS，照样能下载。
+# 输出「v4 v6 other」三个 0/1：是否挡了 IPv4、是否挡了 IPv6、是否还指向了别的地址。
+update_block_state() {
+    awk -v host="$QQ_UPDATE_HOST" '
+        { sub(/\r$/, ""); sub(/#.*/, "") }
+        {
+            for (i = 2; i <= NF; i++) {
+                if (tolower($i) != host) continue
+                if ($1 == "0.0.0.0" || $1 ~ /^127\./) v4 = 1
+                else if ($1 == "::" || $1 == "::1") v6 = 1
+                else other = 1
+            }
+        }
+        END { print v4 + 0, v6 + 0, other + 0 }' "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null || echo "0 0 0"
+}
+
+update_block_status() {
+    local v4 v6 other
+    read -r v4 v6 other <<<"$(update_block_state)"
+    if (( other )); then
+        echo "QQ 热更新：未完全屏蔽，$QQ_UPDATE_HOSTS_FILE 里有别的规则把 $QQ_UPDATE_HOST 指向了其他地址，请手动删掉"
+    elif (( v4 && v6 )); then
+        if grep -Fq "$QQ_UPDATE_HOSTS_MARK" "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null; then
+            echo "QQ 热更新：已由 linuxqq-wayland-fix 屏蔽（$QQ_UPDATE_HOSTS_FILE）"
+        else
+            echo "QQ 热更新：已被现有 hosts 规则屏蔽（$QQ_UPDATE_HOSTS_FILE）"
+        fi
+    elif (( v4 || v6 )); then
+        echo "QQ 热更新：只屏蔽了 $( (( v4 )) && echo IPv4 || echo IPv6 )，QQ 仍可能更新；运行 sudo linuxqq-wayland-fix update-block 补全"
+    else
+        echo "QQ 热更新：未屏蔽"
+    fi
+}
+
+update_hosts_writable() {
+    [[ -w "$QQ_UPDATE_HOSTS_FILE" ]] && return 0
+    if (( EUID == 0 )); then
+        echo "无法写入 $QQ_UPDATE_HOSTS_FILE：文件不存在或只读（NixOS 请改用 networking.hosts 配置）" >&2
+    else
+        echo "无法写入 $QQ_UPDATE_HOSTS_FILE，请用 sudo 重新运行：sudo linuxqq-wayland-fix $1" >&2
+    fi
+    return 1
+}
+
+# 直接写原文件，不用临时文件替换：hosts 可能是符号链接或容器里的挂载点，还可能带 SELinux 标签。
+update_block() {
+    local v4 v6 other lines=""
+    update_hosts_writable update-block || return 1
+    read -r v4 v6 other <<<"$(update_block_state)"
+    (( v4 )) || lines+="0.0.0.0 $QQ_UPDATE_HOST $QQ_UPDATE_HOSTS_MARK"$'\n'
+    (( v6 )) || lines+=":: $QQ_UPDATE_HOST $QQ_UPDATE_HOSTS_MARK"$'\n'
+    if [[ -n "$lines" ]]; then
+        # 原文件最后一行没有换行时先补上
+        [[ -n "$(tail -c 1 "$QQ_UPDATE_HOSTS_FILE")" ]] && lines=$'\n'"$lines"
+        if ! printf '%s' "$lines" >>"$QQ_UPDATE_HOSTS_FILE"; then
+            echo "无法更新 $QQ_UPDATE_HOSTS_FILE" >&2
+            return 1
+        fi
+    fi
+    update_block_status
+}
+
+update_unblock() {
+    local tmp
+    update_hosts_writable update-unblock || return 1
+    if grep -Fq "$QQ_UPDATE_HOSTS_MARK" "$QQ_UPDATE_HOSTS_FILE" 2>/dev/null; then
+        tmp=$(mktemp) || return 1
+        grep -Fv "$QQ_UPDATE_HOSTS_MARK" "$QQ_UPDATE_HOSTS_FILE" >"$tmp"
+        if (( $? > 1 )); then
+            rm -f "$tmp"
+            echo "无法读取 $QQ_UPDATE_HOSTS_FILE" >&2
+            return 1
+        fi
+        if ! cat "$tmp" >"$QQ_UPDATE_HOSTS_FILE"; then
+            echo "写入 $QQ_UPDATE_HOSTS_FILE 失败，完整内容保存在 $tmp" >&2
+            return 1
+        fi
+        rm -f "$tmp"
+    else
+        echo "没有找到 linuxqq-wayland-fix 添加的 QQ 热更新屏蔽规则"
+    fi
+    update_block_status
+}
 
 # QQ 崩溃时 Bugly 把调用栈写进 crash_files/tomb_*.txt，但 linuxqq 启动脚本每次都会清空这个目录。
 # 启动前把它们复制到缓存目录保存，--doctor 会列出最近的几次。
@@ -813,6 +905,12 @@ doctor() {
     else
         note "未检测到已安装的 linuxqq / linuxqq-appimage 包（可能手动安装）"
     fi
+    local update_state; update_state=$(update_block_status)
+    if [[ "$update_state" == *"未完全屏蔽"* || "$update_state" == *"只屏蔽了"* ]]; then
+        note "$update_state"
+    else
+        pass "$update_state"
+    fi
     local f overridden=()
     for f in "$USER_APPS"/*.desktop; do
         [[ "${f##*/}" != "$FIX_DESKTOP_ID" ]] && is_our_desktop "$f" && overridden+=("$(tilde "$f")")
@@ -1181,6 +1279,9 @@ case "${1:-}" in
     --version) echo "linuxqq-wayland-fix $VERSION"; exit 0 ;;
     install) install_desktop; exit $? ;;
     uninstall) uninstall_desktop; exit $? ;;
+    update-block) update_block; exit $? ;;
+    update-unblock) update_unblock; exit $? ;;
+    update-status) update_block_status; exit $? ;;
     --help|-h) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 
