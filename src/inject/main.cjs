@@ -53,6 +53,12 @@ try {
 }
 
 try {
+    require('./translate.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 聊天翻译加载失败:', error && error.stack || error);
+}
+
+try {
     require('./multiremove.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 会话列表多选移除加载失败:', error && error.stack || error);
