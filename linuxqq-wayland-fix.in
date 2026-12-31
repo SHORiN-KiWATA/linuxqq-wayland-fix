@@ -34,6 +34,7 @@
 #   QQ_KICKBLOCK_DISABLE=1    关闭群成员右键「移出本群并拉黑」菜单项
 #   QQ_MULTIREMOVE_DISABLE=1  关闭会话列表右键「多选」（批量从消息列表中移除）
 #   QQ_HOVERTIME_DISABLE=1    关闭悬停消息时显示发送时间（QQ 自己的照旧：停在消息内容上满 1 秒才显示）
+#   QQ_NOTICE_ACTOR_DISABLE=1 关闭群通知里加群申请的「处理人」
 #   QQ_TRANSLATE_DISABLE=1     关闭右键消息「翻译」
 #   QQ_TRANSLATE_TARGET        翻译目标语言代码（默认 zh-CN，例如 en、ja）
 #   QQ_TRANSLATE_FALLBACK=1    微软必应失败时改用 MyMemory（会长期保存收到的文字）和 Google（默认不用）
@@ -529,6 +530,12 @@ hovertime_enabled() {
         [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
 }
 
+# 群通知显示处理人：也走 inject/main.cjs。
+noticeactor_enabled() {
+    [[ -z "${QQ_NOTICE_ACTOR_DISABLE:-}" || "${QQ_NOTICE_ACTOR_DISABLE}" == 0 ]] &&
+        [[ -r "$INJECT_LIB" && -r "$INJECT_ENTRY" ]]
+}
+
 # 聊天消息翻译：也走 inject/main.cjs。
 translate_enabled() {
     [[ -z "${QQ_TRANSLATE_DISABLE:-}" || "${QQ_TRANSLATE_DISABLE}" == 0 ]] &&
@@ -570,7 +577,7 @@ hotupdate_block_enabled() {
 
 inject_enabled() {
     ptt_enabled || flashcard_enabled || filethumb_enabled || linkcard_enabled ||
-        kickblock_enabled || multiremove_enabled || hovertime_enabled || translate_enabled || winresize_enabled ||
+        kickblock_enabled || multiremove_enabled || hovertime_enabled || noticeactor_enabled || translate_enabled || winresize_enabled ||
         sharebar_enabled || profilecard_enabled || themesync_enabled || hotupdate_block_enabled
 }
 
@@ -954,6 +961,11 @@ doctor() {
         pass "悬停显示发送时间: 已启用"
     elif [[ -n "${QQ_HOVERTIME_DISABLE:-}" && "${QQ_HOVERTIME_DISABLE}" != 0 ]]; then
         note "悬停显示发送时间: 已由 QQ_HOVERTIME_DISABLE 关闭"
+    fi
+    if noticeactor_enabled; then
+        pass "群通知显示处理人: 已启用"
+    elif [[ -n "${QQ_NOTICE_ACTOR_DISABLE:-}" && "${QQ_NOTICE_ACTOR_DISABLE}" != 0 ]]; then
+        note "群通知显示处理人: 已由 QQ_NOTICE_ACTOR_DISABLE 关闭"
     fi
     if translate_enabled; then
         pass "聊天消息翻译: 已启用（目标语言: ${QQ_TRANSLATE_TARGET:-zh-CN}）"

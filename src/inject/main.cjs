@@ -59,6 +59,12 @@ try {
 }
 
 try {
+    require('./noticeactor.cjs').install();
+} catch (error) {
+    console.error('[qq-inject] 群通知显示处理人加载失败:', error && error.stack || error);
+}
+
+try {
     require('./translate.cjs').install();
 } catch (error) {
     console.error('[qq-inject] 聊天翻译加载失败:', error && error.stack || error);
